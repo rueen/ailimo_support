@@ -59,7 +59,11 @@
       @change="handleTableChange"
     >
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'status'">
+        <template v-if="column.key === 'price'">
+          <span v-if="record.price === null || record.price === undefined" style="color: #999">询价</span>
+          <span v-else>{{ formatEquipmentPrice(record.price) }}</span>
+        </template>
+        <template v-else-if="column.key === 'status'">
           <a-badge
             :status="record.status === 1 ? 'success' : 'default'"
             :text="record.status === 1 ? '启用' : '禁用'"
@@ -106,6 +110,7 @@ import {
   deleteEquipment
 } from '@/api/equipment'
 import { useUserStore } from '@/store'
+import { formatEquipmentPrice } from '@/utils/price'
 
 const userStore = useUserStore()
 const router = useRouter()
@@ -153,6 +158,7 @@ const pagination = reactive({
  */
 const columns = [
   { title: '设备名称', dataIndex: 'name', width: 200 },
+  { title: '单价', key: 'price', width: 160 },
   { title: '状态', key: 'status', width: 100 },
   { title: '创建时间', dataIndex: 'created_at', width: 180 },
   { title: '更新时间', dataIndex: 'updated_at', width: 180 },

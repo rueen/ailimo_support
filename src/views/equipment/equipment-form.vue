@@ -12,7 +12,23 @@
       <a-form-item label="设备名称" name="name">
         <a-input v-model:value="formData.name" placeholder="请输入设备名称" style="width: 400px" />
       </a-form-item>
-      
+
+      <a-form-item label="单价" name="price">
+        <a-input-number
+          v-model:value="formData.price"
+          :min="0"
+          :max="99999999"
+          :precision="2"
+          placeholder="不填表示询价"
+          addon-before="¥"
+          addon-after="元/时间段"
+          style="width: 400px"
+        />
+        <div style="color: #999; margin-top: 8px">
+          订单金额 = 单价 × 预约时间段数 × 用户折扣；不填写则用户下单时显示“询价”。修改单价只影响之后的新订单。
+        </div>
+      </a-form-item>
+
       <a-form-item label="基本信息" name="baseInfo">
         <quill-editor 
           v-model:content="formData.details.base_info"
@@ -111,6 +127,7 @@ const submitting = ref(false)
 const formData = reactive({
   id: null,
   name: '',
+  price: null,
   details: {
     base_info: '',
     specs: '',
@@ -239,6 +256,7 @@ const loadEquipmentDetail = async () => {
     Object.assign(formData, {
       id: record.id,
       name: record.name,
+      price: record.price ?? null,
       details: {
         base_info: record.details?.base_info || '',
         specs: record.details?.specs || '',
@@ -279,6 +297,7 @@ const handleSubmit = async () => {
     
     const data = {
       name: formData.name,
+      price: formData.price ?? null,
       details: {
         ...formData.details,
         image: imageUrls

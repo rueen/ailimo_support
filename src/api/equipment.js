@@ -18,12 +18,35 @@ export function getEquipmentReservationList(params) {
 }
 
 /**
+ * 设备预约订单报价（新增/编辑时实时预估价格）
+ * @param {Object} data - { equipment_id, user_id, time_slots }
+ */
+export function quoteEquipmentReservation(data) {
+  return request({
+    url: '/support/equipment-reservations/quote',
+    method: 'POST',
+    data
+  })
+}
+
+/**
  * 获取设备预约订单详情
  * @param {number} id - 订单ID
  */
 export function getEquipmentReservationDetail(id) {
   return request({
     url: `/support/equipment-reservations/${id}`,
+    method: 'GET'
+  })
+}
+
+/**
+ * 获取设备预约订单价格日志（调价审计）
+ * @param {number} id - 订单ID
+ */
+export function getEquipmentReservationPriceLogs(id) {
+  return request({
+    url: `/support/equipment-reservations/${id}/price-logs`,
     method: 'GET'
   })
 }
