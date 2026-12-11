@@ -213,24 +213,33 @@ const handleEdit = (record) => {
 
 /**
  * 提交
+ *
+ * 注意：编辑角色时**不能**携带 permission_ids。
+ * 后端在收到 permission_ids 时会先删除该角色的全部权限再按数组重建，
+ * 若传空数组就等于"清空所有权限"。权限只能通过「权限配置」按钮单独维护，
+ * 编辑名称/描述不应影响已有授权。
  */
 const handleSubmit = async () => {
   try {
     await formRef.value.validate()
-    const data = {
-      name: formData.name,
-      description: formData.description,
-      permission_ids: [] // 创建时暂时为空，后续通过权限配置设置
-    }
-    
+
     if (formData.id) {
-      await updateRole(formData.id, data)
+      // 编辑：只提交角色基本信息，权限交由「权限配置」单独维护
+      await updateRole(formData.id, {
+        name: formData.name,
+        description: formData.description
+      })
       message.success('更新成功')
     } else {
-      await createRole(data)
+      // 新增：创建时暂无权限，后续通过「权限配置」勾选
+      await createRole({
+        name: formData.name,
+        description: formData.description,
+        permission_ids: []
+      })
       message.success('创建成功')
     }
-    
+
     modalVisible.value = false
     fetchTableData()
   } catch (error) {
