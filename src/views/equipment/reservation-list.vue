@@ -139,7 +139,7 @@
           <span v-if="!record.time_slots || record.time_slots.length === 0">-</span>
         </template>
         <template v-else-if="column.key === 'amount'">
-          <div class="amount-cell">{{ formatMoney(record.amount) }}</div>
+          <div class="amount-cell">{{ formatMoney(record.amount, '询价') }}</div>
           <div v-if="isManualPrice(record)" class="amount-sub">
             <a-tag color="orange" style="margin-right: 4px">已调价</a-tag>
             <span class="line-through">{{ formatMoney(record.calculated_amount) }}</span>
@@ -327,12 +327,12 @@
           <a-textarea v-model:value="formData.remark" :rows="3" />
         </a-form-item>
 
-        <!-- 价格 -->
+        <!-- 价格：新增按下单时单价计算；编辑时改了设备、用户或时间段则重新计算 -->
         <a-form-item label="订单价格">
           <div class="price-box">
             <template v-if="formData.id">
               <div class="price-row">
-                <span class="price-label">原计算金额</span>
+                <span class="price-label">下单金额</span>
                 <span>
                   {{ formatMoney(formData.originalPrice?.calculated_amount) }}
                   <span v-if="formData.originalPrice?.calculated_amount !== null && formData.originalPrice?.calculated_amount !== undefined" class="price-hint">
@@ -341,10 +341,29 @@
                   </span>
                 </span>
               </div>
+              <div v-if="willRecalculate" class="price-row">
+                <span class="price-label">重新计算</span>
+                <span v-if="quoteFailed" class="price-hint" style="color: #cf1322">
+                  报价失败
+                  <a-button type="link" size="small" @click="refreshQuote">重试</a-button>
+                </span>
+                <span v-else-if="quote && !quote.priced" class="price-hint">该设备未设置单价（询价）</span>
+                <span v-else-if="quote">
+                  {{ formatMoney(quote.calculated_amount) }}
+                  <span class="price-hint">
+                    （{{ formatEquipmentPrice(quote.unit_price) }} × {{ quote.slot_count }} 个时间段
+                    = {{ formatMoney(quote.original_amount) }}，{{ formatDiscount(quote.discount_rate) }}）
+                  </span>
+                </span>
+                <span v-else class="price-hint">计算中...</span>
+              </div>
+              <div v-if="willRecalculate" class="price-hint">
+                已修改设备、用户或时间段，保存后订单金额按当前单价和折扣重新计算。
+              </div>
             </template>
-            <a-spin :spinning="quoteLoading" size="small">
+            <a-spin v-else :spinning="quoteLoading" size="small">
               <div class="price-row">
-                <span class="price-label">{{ formData.id ? '按当前价格' : '计算金额' }}</span>
+                <span class="price-label">下单金额</span>
                 <span v-if="!formData.equipment_id" class="price-hint">请先选择设备</span>
                 <span v-else-if="quoteFailed" class="price-hint" style="color: #cf1322">
                   报价失败
@@ -360,12 +379,6 @@
                 </span>
               </div>
             </a-spin>
-            <div v-if="formData.id" class="price-hint" style="margin-bottom: 8px">
-              修改设备、用户或时间段后保存，将按当前单价和用户折扣重新计算；否则保留原计算金额。
-              <a-checkbox v-model:checked="formData.recalculate_price" style="margin-left: 4px">
-                强制按当前价格重新计算
-              </a-checkbox>
-            </div>
           </div>
         </a-form-item>
         <a-form-item label="调整金额" name="manual_amount">
@@ -375,10 +388,10 @@
             :max="99999999"
             :precision="2"
             addon-before="¥"
-            placeholder="不填则使用计算金额"
+            :placeholder="willRecalculate ? '不填则使用重新计算的金额' : '不填则使用下单金额'"
             style="width: 100%"
           />
-          <div class="price-hint">填写后订单金额以调整金额为准（如特殊议价）；清空则恢复为计算金额</div>
+          <div class="price-hint">要改成其他金额，请填写调整金额和调价说明。修改设备、用户或时间段后，调整金额和调价说明会清空。</div>
         </a-form-item>
         <a-form-item v-if="!isBlankValue(formData.manual_amount)" label="调价说明" name="price_remark" required>
           <a-input
@@ -475,7 +488,7 @@
             {{ orderDetail.remark || '-' }}
           </a-descriptions-item>
           <a-descriptions-item label="单价">
-            {{ orderDetail.unit_price === null || orderDetail.unit_price === undefined ? '-' : formatEquipmentPrice(orderDetail.unit_price) }}
+            {{ formatEquipmentPrice(orderDetail.unit_price) }}
           </a-descriptions-item>
           <a-descriptions-item label="时间段数">
             {{ orderDetail.time_slots?.length || 0 }}
@@ -493,7 +506,7 @@
             {{ formatMoney(orderDetail.manual_amount) }}
           </a-descriptions-item>
           <a-descriptions-item label="订单金额" :span="2">
-            <b class="amount-strong">{{ formatMoney(orderDetail.amount) }}</b>
+            <b class="amount-strong">{{ formatMoney(orderDetail.amount, '询价') }}</b>
           </a-descriptions-item>
           <a-descriptions-item v-if="orderDetail.price_remark" label="调价说明" :span="2">
             {{ orderDetail.price_remark }}
@@ -737,7 +750,6 @@ const formData = reactive({
   // 价格相关
   manual_amount: null,
   price_remark: '',
-  recalculate_price: false,
   originalPrice: null
 })
 
@@ -914,7 +926,6 @@ const handleAdd = () => {
     originalTimeSlots: null,
     manual_amount: null,
     price_remark: '',
-    recalculate_price: false,
     originalPrice: null
   })
   userOptions.value = []
@@ -963,7 +974,6 @@ const handleEdit = async (record) => {
     originalTimeSlots: originalTimeSlots,
     manual_amount: record.manual_amount ?? null,
     price_remark: record.price_remark || '',
-    recalculate_price: false,
     // 原订单价格快照（用于对比显示，以及判断保存时是否会重新计算）
     originalPrice: {
       equipment_id: record.equipment?.id,
@@ -971,7 +981,9 @@ const handleEdit = async (record) => {
       unit_price: record.unit_price,
       slot_count: originalTimeSlots.length,
       discount_rate: record.discount_rate,
-      calculated_amount: record.calculated_amount
+      calculated_amount: record.calculated_amount,
+      manual_amount: record.manual_amount ?? null,
+      price_remark: record.price_remark || ''
     }
   })
   quote.value = null
@@ -1015,7 +1027,6 @@ const handleSubmit = async () => {
     }
 
     if (formData.id) {
-      data.recalculate_price = formData.recalculate_price
       // 编辑
       await updateEquipmentReservation(formData.id, data)
       message.success('更新成功')
@@ -1060,6 +1071,7 @@ const refreshQuote = () => {
   clearTimeout(quoteTimer)
   // 使进行中的旧请求失效；防抖等待期间也视为加载中，避免展示过期金额
   const seq = ++quoteSeq
+  quote.value = null
   quoteFailed.value = false
   if (!modalVisible.value || !formData.equipment_id) {
     quote.value = null
@@ -1093,17 +1105,39 @@ watch(
 )
 
 /**
- * 保存时服务端是否会重新计算价格（规则与后端 updateReservation 一致）
- * 新增订单始终计算；编辑订单在设备/用户/时间段变化或勾选强制重算时重新计算，否则保留原计算金额
+ * 新增订单始终计算。编辑时设备、用户或时间段变化才重新计算。
  */
 const willRecalculate = computed(() => {
-  if (!formData.id || formData.recalculate_price) return true
+  if (!formData.id) return true
   const original = formData.originalPrice || {}
-  if (formData.equipment_id !== original.equipment_id || formData.user_id !== original.user_id) return true
+  if (String(formData.equipment_id ?? '') !== String(original.equipment_id ?? '')) return true
+  if (String(formData.user_id ?? '') !== String(original.user_id ?? '')) return true
   const current = [...new Set(formTimeSlots.value)].sort().join(',')
   const before = [...new Set(formData.originalTimeSlots || [])].sort().join(',')
   return current !== before
 })
+
+/**
+ * 影响价格的字段变化后，清空原来的调整金额和调价说明，避免仍显示已失效的调整。
+ * 改回原字段且没有另填调整金额时，恢复原来的调整。
+ * @param {boolean} recalculate
+ * @param {boolean} [wasRecalculating]
+ */
+const syncAdjustmentFields = (recalculate, wasRecalculating) => {
+  if (!formData.id || wasRecalculating === undefined) return
+  const original = formData.originalPrice || {}
+  if (recalculate && !wasRecalculating) {
+    formData.manual_amount = null
+    formData.price_remark = ''
+  } else if (!recalculate && wasRecalculating) {
+    if (isBlankValue(formData.manual_amount) && !String(formData.price_remark || '').trim()) {
+      formData.manual_amount = original.manual_amount ?? null
+      formData.price_remark = original.price_remark || ''
+    }
+  }
+}
+
+watch(willRecalculate, syncAdjustmentFields)
 
 /** 保存后的计算金额 */
 const savedCalculatedAmount = computed(() => (
@@ -1112,24 +1146,29 @@ const savedCalculatedAmount = computed(() => (
     : (formData.originalPrice?.calculated_amount ?? null)
 ))
 
-/** 保存后的订单金额：有调整金额取调整金额，否则取计算金额 */
-const savedFinalAmount = computed(() => (
-  isBlankValue(formData.manual_amount) ? savedCalculatedAmount.value : Number(formData.manual_amount)
-))
+/**
+ * 保存后的订单金额。填写了调整金额时使用调整金额，否则使用计算金额。
+ */
+const savedFinalAmount = computed(() => {
+  if (!isBlankValue(formData.manual_amount)) return Number(formData.manual_amount)
+  return savedCalculatedAmount.value
+})
 
 /** 需要重新计算但报价尚未返回 */
 const savedAmountPending = computed(() => (
-  isBlankValue(formData.manual_amount) && willRecalculate.value && !!formData.equipment_id
+  willRecalculate.value && isBlankValue(formData.manual_amount) && !!formData.equipment_id
   && !quoteFailed.value && (quoteLoading.value || !quote.value)
 ))
 
 /** 保存后订单金额的来源说明 */
 const savedAmountSource = computed(() => {
   if (!isBlankValue(formData.manual_amount)) return '（使用调整金额）'
-  if (!willRecalculate.value) return '（保留原计算金额，未重新计算）'
-  if (quoteFailed.value) return '（报价失败，保存时以服务端计算为准）'
-  if (quote.value && !quote.value.priced) return '（设备未定价，无金额）'
-  return formData.id ? '（按当前单价和用户折扣重新计算）' : '（按当前单价和用户折扣计算）'
+  if (willRecalculate.value) {
+    if (quoteFailed.value) return '（报价失败，保存时以服务端计算为准）'
+    if (quote.value && !quote.value.priced) return '（设备未定价，无金额）'
+    return formData.id ? '（按当前单价和折扣重新计算）' : '（按下单时的单价和折扣计算）'
+  }
+  return '（下单金额）'
 })
 
 /**
@@ -1423,7 +1462,8 @@ const handleExport = async () => {
   try {
     exportLoading.value = true
     const res = await exportEquipmentReservations(buildFilterParams())
-    // 金额列导出为数字，方便在 Excel 中求和
+    // 原价、折扣、计算金额、调整金额导出为数字，空值留空，方便在 Excel 中求和。
+    // 单价和订单金额为空时写「询价」，求和会跳过这段文字。
     const num = (v) => (isBlankValue(v) ? '' : Number(v))
     const columns = [
       { header: '订单号', key: 'order_sn', width: 20 },
@@ -1432,12 +1472,12 @@ const handleExport = async () => {
       { header: '用户手机号', render: (r) => r.user?.phone || '', width: 15 },
       { header: '预约时段', render: (r) => (r.time_slots || []).join('，'), width: 40 },
       { header: '时间段数', render: (r) => (r.time_slots || []).length, width: 10 },
-      { header: '单价(元/时间段)', render: (r) => num(r.unit_price), width: 14 },
+      { header: '单价(元/时间段)', render: (r) => (isBlankValue(r.unit_price) ? '询价' : Number(r.unit_price)), width: 14 },
       { header: '原价(元)', render: (r) => num(r.original_amount), width: 12 },
       { header: '折扣(%)', render: (r) => (isBlankValue(r.amount) ? '' : num(r.discount_rate)), width: 10 },
       { header: '计算金额(元)', render: (r) => num(r.calculated_amount), width: 14 },
       { header: '调整金额(元)', render: (r) => num(r.manual_amount), width: 14 },
-      { header: '订单金额(元)', render: (r) => num(r.amount), width: 14 },
+      { header: '订单金额(元)', render: (r) => (isBlankValue(r.amount) ? '询价' : Number(r.amount)), width: 14 },
       { header: '调价说明', render: (r) => r.price_remark || '', width: 20 },
       { header: '备注', key: 'remark', width: 20 },
       { header: '订单状态', render: (r) => ORDER_STATUS_MAP[r.status] || '', width: 12 },

@@ -39,3 +39,13 @@ export function formatEquipmentPrice(price) {
   if (isBlankValue(price)) return '询价'
   return `${formatMoney(price)}/时间段`
 }
+
+/**
+ * 格式化动物单价：¥55.00/只；未定价返回“询价”
+ * @param {number|string|null} price
+ * @returns {string}
+ */
+export function formatAnimalPrice(price) {
+  if (isBlankValue(price)) return '询价'
+  return `${formatMoney(price)}/只`
+}

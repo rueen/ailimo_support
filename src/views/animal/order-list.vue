@@ -186,6 +186,16 @@
           <div>数量：{{ record.quantity ?? '-' }}</div>
           <div>是否打耳标：{{ record.need_ear_tag ? '是' : '否' }}</div>
         </template>
+        <template v-else-if="column.key === 'amount'">
+          <div class="amount-cell">{{ formatMoney(record.amount, '询价') }}</div>
+          <div v-if="isManualPrice(record)" class="amount-sub">
+            <a-tag color="orange" style="margin-right: 4px">已调价</a-tag>
+            <span class="line-through">{{ formatMoney(record.calculated_amount) }}</span>
+          </div>
+          <div v-else-if="record.amount !== null && record.amount !== undefined && Number(record.discount_rate) < 100" class="amount-sub">
+            {{ formatDiscount(record.discount_rate) }}
+          </div>
+        </template>
         <template v-if="column.key === 'orderer_info'">
           <div>导师姓名：{{ record.supervisor_name }}</div>
           <div>订购人：{{ record.orderer_name }}</div>
@@ -350,6 +360,8 @@
             v-model:value="formData.quantity"
             :min="1"
             :max="99999"
+            :precision="0"
+            :step="1"
             placeholder="请输入数量"
             style="width: 100%"
           />
@@ -397,7 +409,7 @@
             @change="handleRegionChange"
           />
         </a-form-item>
-        <a-form-item label="详细地址">
+        <a-form-item label="详细地址" name="address">
           <a-textarea v-model:value="formData.address" :rows="2" placeholder="请输入详细地址" allow-clear />
         </a-form-item>
         <a-form-item label="备注" name="remark">
@@ -406,6 +418,93 @@
             placeholder="请输入备注"
             :rows="3"
           />
+        </a-form-item>
+
+        <a-form-item label="订单价格">
+          <div class="price-box">
+            <template v-if="formData.id">
+              <div class="price-row">
+                <span class="price-label">下单金额</span>
+                <span>
+                  {{ formatMoney(formData.originalPrice?.calculated_amount) }}
+                  <span v-if="formData.originalPrice?.calculated_amount !== null && formData.originalPrice?.calculated_amount !== undefined" class="price-hint">
+                    （{{ formatAnimalPrice(formData.originalPrice?.unit_price) }} ×
+                    {{ formData.originalPrice?.quantity }}，{{ formatDiscount(formData.originalPrice?.discount_rate) }}）
+                  </span>
+                </span>
+              </div>
+              <div v-if="willRecalculate" class="price-row">
+                <span class="price-label">重新计算</span>
+                <span v-if="!canQuote" class="price-hint">请选择品系、规格、性别，并填写 1-99999 的整数数量</span>
+                <span v-else-if="quoteFailed" class="price-hint" style="color: #cf1322">
+                  报价失败
+                  <a-button type="link" size="small" @click="refreshQuote">重试</a-button>
+                </span>
+                <span v-else-if="quote && !quote.priced" class="price-hint">
+                  {{ quote.hint || '未设置单价（询价）' }}
+                </span>
+                <span v-else-if="quote">
+                  {{ formatMoney(quote.calculated_amount) }}
+                  <span class="price-hint">
+                    （{{ formatAnimalPrice(quote.unit_price) }} × {{ quote.quantity }} 只
+                    = {{ formatMoney(quote.original_amount) }}，{{ formatDiscount(quote.discount_rate) }}）
+                  </span>
+                </span>
+                <span v-else class="price-hint">计算中...</span>
+              </div>
+              <div v-if="willRecalculate" class="price-hint">
+                已修改品系、规格、性别、数量或用户，保存后订单金额按当前单价和折扣重新计算。
+              </div>
+            </template>
+            <a-spin v-else :spinning="quoteLoading" size="small">
+              <div class="price-row">
+                <span class="price-label">下单金额</span>
+                <span v-if="!canQuote" class="price-hint">请选择品系、规格、性别，并填写 1-99999 的整数数量</span>
+                <span v-else-if="quoteFailed" class="price-hint" style="color: #cf1322">
+                  报价失败
+                  <a-button type="link" size="small" @click="refreshQuote">重试</a-button>
+                </span>
+                <span v-else-if="quote && !quote.priced" class="price-hint">
+                  {{ quote.hint || '未设置单价（询价），可在下方填写调整金额' }}
+                </span>
+                <span v-else-if="quote">
+                  {{ formatMoney(quote.calculated_amount) }}
+                  <span class="price-hint">
+                    （{{ formatAnimalPrice(quote.unit_price) }} × {{ quote.quantity }} 只
+                    = {{ formatMoney(quote.original_amount) }}，{{ formData.user_id ? formatDiscount(quote.discount_rate) : '未选择用户，暂按无折扣计算' }}）
+                  </span>
+                </span>
+              </div>
+            </a-spin>
+            <div v-if="quote?.price_note && (!formData.id || willRecalculate)" class="price-hint">价格备注：{{ quote.price_note }}（不自动计入金额）</div>
+          </div>
+        </a-form-item>
+        <a-form-item label="调整金额" name="manual_amount">
+          <a-input-number
+            v-model:value="formData.manual_amount"
+            :min="0"
+            :max="99999999"
+            :precision="2"
+            addon-before="¥"
+            :placeholder="willRecalculate ? '不填则使用重新计算的金额' : '不填则使用下单金额'"
+            style="width: 100%"
+          />
+          <div class="price-hint">要改成其他金额，请填写调整金额和调价说明。修改品系、规格、性别、数量或用户后，调整金额和调价说明会清空。</div>
+        </a-form-item>
+        <a-form-item v-if="!isBlankValue(formData.manual_amount)" label="调价说明" name="price_remark" required>
+          <a-input
+            v-model:value="formData.price_remark"
+            :maxlength="200"
+            placeholder="请填写调价原因（必填，仅管理端可见）"
+            allow-clear
+          />
+        </a-form-item>
+        <a-form-item label="保存后订单金额">
+          <span v-if="savedAmountPending" class="price-hint">计算中...</span>
+          <template v-else>
+            <b class="amount-strong">{{ formatMoney(savedFinalAmount) }}</b>
+            <span class="price-hint" style="margin-left: 8px">{{ savedAmountSource }}</span>
+          </template>
         </a-form-item>
       </a-form>
     </a-modal>
@@ -445,7 +544,7 @@
     <a-modal
       v-model:open="detailModalVisible"
       title="订单详情"
-      :width="700"
+      :width="800"
       :footer="null"
     >
       <a-descriptions :column="2" bordered>
@@ -464,6 +563,19 @@
         <a-descriptions-item label="环境">{{ detailData.environment?.name || '-' }}</a-descriptions-item>
         <a-descriptions-item label="要求">{{ detailData.requirement?.name || '-' }}</a-descriptions-item>
         <a-descriptions-item label="数量">{{ detailData.quantity ?? '-' }}</a-descriptions-item>
+        <a-descriptions-item label="单价">
+          {{ isBlankValue(detailData.unit_price) ? '询价' : formatAnimalPrice(detailData.unit_price) }}
+        </a-descriptions-item>
+        <a-descriptions-item label="原价">{{ formatMoney(detailData.original_amount) }}</a-descriptions-item>
+        <a-descriptions-item label="用户折扣">{{ formatDiscount(detailData.discount_rate) }}</a-descriptions-item>
+        <a-descriptions-item label="计算金额">{{ formatMoney(detailData.calculated_amount) }}</a-descriptions-item>
+        <a-descriptions-item label="调整金额">{{ formatMoney(detailData.manual_amount) }}</a-descriptions-item>
+        <a-descriptions-item label="订单金额">
+          <b class="amount-strong">{{ formatMoney(detailData.amount, '询价') }}</b>
+        </a-descriptions-item>
+        <a-descriptions-item v-if="detailData.price_remark" label="调价说明" :span="2">
+          {{ detailData.price_remark }}
+        </a-descriptions-item>
         <a-descriptions-item label="是否打耳标">
           {{ detailData.need_ear_tag ? '是' : '否' }}
         </a-descriptions-item>
@@ -493,12 +605,14 @@
         <a-descriptions-item v-if="detailData.created_at" label="创建时间">{{ detailData.created_at || '-' }}</a-descriptions-item>
         <a-descriptions-item v-if="detailData.updated_at" label="更新时间">{{ detailData.updated_at || '-' }}</a-descriptions-item>
       </a-descriptions>
+      <a-divider orientation="left" plain>价格变更记录</a-divider>
+      <PriceLogTimeline :logs="priceLogs" :loading="priceLogsLoading" />
     </a-modal>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, computed } from 'vue'
+import { ref, reactive, onMounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import dayjs from 'dayjs'
@@ -521,8 +635,12 @@ import {
   getAnimalVarietyOptions,
   getAnimalSpecificationOptions,
   getAnimalRequirementOptions,
-  exportAnimalOrders
+  exportAnimalOrders,
+  quoteAnimalOrder,
+  getAnimalOrderPriceLogs
 } from '@/api/animal'
+import { formatMoney, formatDiscount, formatAnimalPrice, isBlankValue } from '@/utils/price'
+import PriceLogTimeline from '@/components/PriceLogTimeline.vue'
 import { exportToExcel, ORDER_STATUS_MAP, GENDER_MAP } from '@/utils/export'
 import { getEnvironmentTypeOptions, getHandlerOptions } from '@/api/config'
 import { getUserList } from '@/api/user'
@@ -611,6 +729,7 @@ const columns = [
   { title: '动物信息', key: 'animal_info', width: 100 },
   { title: '订购人信息', key: 'orderer_info', width: 100 },
   { title: '要求信息', key: 'requirement_info', width: 100 },
+  { title: '订单金额', key: 'amount', width: 140 },
   { title: '状态', key: 'status', width: 100 },
   { title: '操作', key: 'action', fixed: 'right', width: 200 }
 ]
@@ -716,7 +835,10 @@ const formData = reactive({
   address: '',
   environment_id: undefined,
   requirement_id: undefined,
-  remark: ''
+  remark: '',
+  manual_amount: null,
+  price_remark: '',
+  originalPrice: null
 })
 
 const formRules = {
@@ -727,7 +849,15 @@ const formRules = {
   gender: [{ required: true, message: '请选择性别', trigger: 'change' }],
   quantity: [
     { required: true, message: '请输入数量', trigger: 'blur' },
-    { type: 'number', min: 1, max: 99999, message: '数量范围为 1-99999', trigger: 'blur' }
+    {
+      validator: (rule, value) => {
+        if (!Number.isInteger(value) || value < 1 || value > 99999) {
+          return Promise.reject('数量必须是 1-99999 的整数')
+        }
+        return Promise.resolve()
+      },
+      trigger: 'blur'
+    }
   ],
   supervisor_name: [{ required: true, message: '请输入导师姓名', trigger: 'blur' }],
   orderer_name: [{ required: true, message: '请输入订购人姓名', trigger: 'blur' }],
@@ -738,22 +868,11 @@ const formRules = {
   delivery_date: [{ required: true, message: '请选择到货日期', trigger: 'change' }],
   region: [
     {
-      validator: (rule, value) => {
-        // 省市区是可选的，但必须同时提供或同时不提供
-        const hasProvince = !!formData.province_id
-        const hasCity = !!formData.city_id
-        const hasDistrict = !!formData.district_id
-        
-        // 如果都没有，则通过验证
-        if (!hasProvince && !hasCity && !hasDistrict) {
-          return Promise.resolve()
+      required: true,
+      validator: () => {
+        if (!formData.province_id || !formData.city_id || !formData.district_id) {
+          return Promise.reject('请选择完整的省市区')
         }
-        
-        // 如果有部分填写，必须全部填写
-        if (!hasProvince || !hasCity || !hasDistrict) {
-          return Promise.reject('请选择完整的省市区信息，或全部不选')
-        }
-        
         return Promise.resolve()
       },
       trigger: 'change'
@@ -761,7 +880,18 @@ const formRules = {
   ],
   address: [{ required: true, message: '请输入详细地址', trigger: 'blur' }],
   environment_id: [{ required: true, message: '请选择环境', trigger: 'change' }],
-  requirement_id: [{ required: true, message: '请选择要求', trigger: 'change' }]
+  requirement_id: [{ required: true, message: '请选择要求', trigger: 'change' }],
+  price_remark: [
+    {
+      validator: (rule, value) => {
+        if (!isBlankValue(formData.manual_amount) && !String(value || '').trim()) {
+          return Promise.reject('填写调整金额时必须填写调价说明')
+        }
+        return Promise.resolve()
+      },
+      trigger: 'blur'
+    }
+  ]
 }
 
 // 选项数据
@@ -805,9 +935,13 @@ const handleAdd = () => {
     address: '',
     environment_id: undefined,
     requirement_id: undefined,
-    remark: ''
+    remark: '',
+    manual_amount: null,
+    price_remark: '',
+    originalPrice: null
   })
   varietyOptions.value = []
+  quote.value = null
 }
 
 /**
@@ -836,7 +970,21 @@ const handleEdit = (record) => {
     address: record.address,
     environment_id: record.environment?.id,
     requirement_id: record.requirement?.id,
-    remark: record.remark
+    remark: record.remark,
+    manual_amount: record.manual_amount ?? null,
+    price_remark: record.price_remark || '',
+    originalPrice: {
+      variety_id: record.variety?.id,
+      specification_id: record.specification?.id,
+      gender: record.gender,
+      quantity: record.quantity ?? 1,
+      user_id: record.user?.id,
+      unit_price: record.unit_price,
+      calculated_amount: record.calculated_amount,
+      discount_rate: record.discount_rate,
+      manual_amount: record.manual_amount ?? null,
+      price_remark: record.price_remark || ''
+    }
   })
   // 设置用户选项
   if (record.user) {
@@ -869,14 +1017,12 @@ const handleSubmit = async () => {
       address: formData.address,
       environment_id: formData.environment_id,
       requirement_id: formData.requirement_id,
-      remark: formData.remark
-    }
-
-    // 省市区ID（可选，但必须同时提供或不提供）
-    if (formData.province_id && formData.city_id && formData.district_id) {
-      data.province_id = formData.province_id
-      data.city_id = formData.city_id
-      data.district_id = formData.district_id
+      remark: formData.remark,
+      manual_amount: formData.manual_amount,
+      price_remark: formData.price_remark,
+      province_id: formData.province_id,
+      city_id: formData.city_id,
+      district_id: formData.district_id
     }
     
     if (formData.id) {
@@ -1121,6 +1267,154 @@ const handleCancel = async (record) => {
 
 const detailModalVisible = ref(false)
 const detailData = ref({})
+const priceLogs = ref([])
+const priceLogsLoading = ref(false)
+
+/**
+ * 数量是否为 1-99999 的整数
+ * @param {*} value
+ * @returns {boolean}
+ */
+const isValidQuantity = (value) => {
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 1 && n <= 99999
+}
+
+const canQuote = computed(() => (
+  !!formData.variety_id
+  && !!formData.specification_id
+  && formData.gender !== undefined
+  && formData.gender !== null
+  && isValidQuantity(formData.quantity)
+))
+
+/**
+ * 是否为手动调价订单
+ * @param {Object} record
+ * @returns {boolean}
+ */
+const isManualPrice = (record) => !isBlankValue(record.manual_amount)
+
+const quote = ref(null)
+const quoteLoading = ref(false)
+const quoteFailed = ref(false)
+let quoteTimer = null
+let quoteSeq = 0
+
+/**
+ * 请求报价（防抖，并丢弃过期响应）
+ */
+const refreshQuote = () => {
+  clearTimeout(quoteTimer)
+  const seq = ++quoteSeq
+  quote.value = null
+  quoteFailed.value = false
+  if (!modalVisible.value || !canQuote.value) {
+    quote.value = null
+    quoteLoading.value = false
+    return
+  }
+  quoteLoading.value = true
+  quoteTimer = setTimeout(async () => {
+    try {
+      const res = await quoteAnimalOrder({
+        variety_id: formData.variety_id,
+        specification_id: formData.specification_id,
+        gender: formData.gender,
+        quantity: formData.quantity,
+        user_id: formData.user_id
+      })
+      if (seq === quoteSeq) quote.value = res.data
+    } catch (error) {
+      if (seq === quoteSeq) {
+        quote.value = null
+        quoteFailed.value = true
+      }
+      console.error('获取报价失败：', error)
+    } finally {
+      if (seq === quoteSeq) quoteLoading.value = false
+    }
+  }, 300)
+}
+
+watch(
+  () => [
+    modalVisible.value,
+    formData.variety_id,
+    formData.specification_id,
+    formData.gender,
+    formData.quantity,
+    formData.user_id
+  ],
+  refreshQuote
+)
+
+/**
+ * 新增订单始终计算。编辑时品系、规格、性别、数量或用户变化才重新计算。
+ */
+const willRecalculate = computed(() => {
+  if (!formData.id) return true
+  const original = formData.originalPrice || {}
+  return String(formData.variety_id ?? '') !== String(original.variety_id ?? '')
+    || String(formData.specification_id ?? '') !== String(original.specification_id ?? '')
+    || String(formData.gender ?? '') !== String(original.gender ?? '')
+    || Number(formData.quantity) !== Number(original.quantity)
+    || String(formData.user_id ?? '') !== String(original.user_id ?? '')
+})
+
+/**
+ * 影响价格的字段变化后，清空原来的调整金额和调价说明，避免仍显示已失效的调整。
+ * 改回原字段且没有另填调整金额时，恢复原来的调整。
+ * @param {boolean} recalculate
+ * @param {boolean} [wasRecalculating]
+ */
+const syncAdjustmentFields = (recalculate, wasRecalculating) => {
+  if (!formData.id || wasRecalculating === undefined) return
+  const original = formData.originalPrice || {}
+  if (recalculate && !wasRecalculating) {
+    formData.manual_amount = null
+    formData.price_remark = ''
+  } else if (!recalculate && wasRecalculating) {
+    if (isBlankValue(formData.manual_amount) && !String(formData.price_remark || '').trim()) {
+      formData.manual_amount = original.manual_amount ?? null
+      formData.price_remark = original.price_remark || ''
+    }
+  }
+}
+
+watch(willRecalculate, syncAdjustmentFields)
+
+/** 保存后的计算金额 */
+const savedCalculatedAmount = computed(() => (
+  willRecalculate.value
+    ? (quote.value?.calculated_amount ?? null)
+    : (formData.originalPrice?.calculated_amount ?? null)
+))
+
+/**
+ * 保存后的订单金额。填写了调整金额时使用调整金额，否则使用计算金额。
+ */
+const savedFinalAmount = computed(() => {
+  if (!isBlankValue(formData.manual_amount)) return Number(formData.manual_amount)
+  return savedCalculatedAmount.value
+})
+
+/** 需要重新计算但报价尚未返回 */
+const savedAmountPending = computed(() => (
+  willRecalculate.value && isBlankValue(formData.manual_amount) && canQuote.value
+  && !quoteFailed.value && (quoteLoading.value || !quote.value)
+))
+
+/** 保存后订单金额的来源说明 */
+const savedAmountSource = computed(() => {
+  if (!isBlankValue(formData.manual_amount)) return '（使用调整金额）'
+  if (willRecalculate.value) {
+    if (quoteFailed.value) return '（报价失败，保存时以服务端计算为准）'
+    if (quote.value && !quote.value.priced) return '（未定价，无金额）'
+    return formData.id ? '（按当前单价和折扣重新计算）' : '（按下单时的单价和折扣计算）'
+  }
+  return '（下单金额）'
+})
 
 /**
  * 查看详情
@@ -1130,9 +1424,15 @@ const handleView = async (record) => {
     const res = await getAnimalOrderDetail(record.id)
     detailData.value = res.data
     detailModalVisible.value = true
+    priceLogs.value = []
+    priceLogsLoading.value = true
+    const logRes = await getAnimalOrderPriceLogs(record.id)
+    priceLogs.value = logRes.data || []
   } catch (error) {
     console.error('获取详情失败：', error)
     message.error('获取详情失败')
+  } finally {
+    priceLogsLoading.value = false
   }
 }
 
@@ -1203,6 +1503,13 @@ const handleExport = async () => {
       { header: '规格', render: (r) => r.specification?.name || '', width: 12 },
       { header: '性别', render: (r) => GENDER_MAP[r.gender] ?? '', width: 8 },
       { header: '数量', key: 'quantity', width: 8 },
+      { header: '单价', render: (r) => (isBlankValue(r.unit_price) ? '询价' : r.unit_price), width: 12 },
+      { header: '原价', key: 'original_amount', width: 12 },
+      { header: '折扣(%)', key: 'discount_rate', width: 10 },
+      { header: '计算金额', key: 'calculated_amount', width: 12 },
+      { header: '调整金额', key: 'manual_amount', width: 12 },
+      { header: '订单金额', render: (r) => (isBlankValue(r.amount) ? '询价' : r.amount), width: 12 },
+      { header: '调价说明', key: 'price_remark', width: 20 },
       { header: '是否打耳标', render: (r) => (r.need_ear_tag ? '是' : '否'), width: 12 },
       { header: '导师姓名', key: 'supervisor_name', width: 12 },
       { header: '订购人', key: 'orderer_name', width: 12 },
@@ -1255,5 +1562,41 @@ onMounted(() => {
   .action-bar {
     margin-bottom: 16px;
   }
+}
+
+.amount-strong {
+  color: #cf1322;
+  font-size: 16px;
+}
+
+.amount-cell {
+  font-weight: 500;
+}
+
+.amount-sub {
+  color: #999;
+  font-size: 12px;
+}
+
+.line-through {
+  text-decoration: line-through;
+}
+
+.price-box {
+  .price-row {
+    margin-bottom: 6px;
+    line-height: 32px;
+  }
+
+  .price-label {
+    display: inline-block;
+    min-width: 88px;
+    color: #666;
+  }
+}
+
+.price-hint {
+  color: #999;
+  font-size: 12px;
 }
 </style>

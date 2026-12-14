@@ -122,6 +122,13 @@
             </a-tag>
             <span v-else style="color: #999">无折扣</span>
           </div>
+          <div>
+            动物订购：
+            <a-tag v-if="Number(record.animal_discount ?? 100) < 100" color="orange">
+              {{ formatDiscount(record.animal_discount) }}
+            </a-tag>
+            <span v-else style="color: #999">无折扣</span>
+          </div>
         </template>
         <template v-else-if="column.key === 'status'">
           <a-badge
@@ -253,8 +260,20 @@
             addon-after="%"
             style="width: 100%"
           />
-          <div style="color: #999; margin-top: 4px">
-            100 表示无折扣，85 表示按原价的 85% 收费（8.5折）；修改后仅对新订单生效
+        </a-form-item>
+        <a-form-item label="动物订购折扣" name="animal_discount">
+          <a-input-number
+            v-model:value="formData.animal_discount"
+            :min="0"
+            :max="100"
+            :precision="2"
+            addon-after="%"
+            style="width: 100%"
+          />
+        </a-form-item>
+        <a-form-item :colon="false" label=" ">
+          <div style="color: #999">
+            100 表示无折扣，85 表示按原价的 85% 收费（8.5折）。修改后仅对新订单生效。
           </div>
         </a-form-item>
         <!-- 编辑用户时显示启用状态 -->
@@ -334,6 +353,9 @@
           </a-descriptions-item>
           <a-descriptions-item label="设备预约折扣" :span="2">
             {{ formatDiscount(userDetail.equipment_discount) }}
+          </a-descriptions-item>
+          <a-descriptions-item label="动物订购折扣" :span="2">
+            {{ formatDiscount(userDetail.animal_discount) }}
           </a-descriptions-item>
           <a-descriptions-item label="创建时间">
             {{ userDetail.created_at || '-' }}
@@ -502,6 +524,7 @@ const formData = reactive({
   research_group_id: undefined,
   // 设备预约折扣（%），100 表示无折扣
   equipment_discount: 100,
+  animal_discount: 100,
   // 新增用户时的审核状态
   audit_status: 1,
   // 编辑用户时的启用状态
@@ -566,6 +589,7 @@ const handleAdd = () => {
     department_id: undefined,
     research_group_id: undefined,
     equipment_discount: 100,
+    animal_discount: 100,
     audit_status: 1,  // 新增时默认审核通过
     status: 1
   })
@@ -593,6 +617,7 @@ const handleEdit = async (record) => {
     department_id: record.department?.id,
     research_group_id: record.research_group?.id,
     equipment_discount: record.equipment_discount ?? 100,
+    animal_discount: record.animal_discount ?? 100,
     audit_status: record.audit_status,  // 仅用于显示，不会提交
     status: record.status  // 编辑时可以修改状态
   })
@@ -619,7 +644,8 @@ const handleSubmit = async () => {
       organization_id: formData.organization_id,
       department_id: formData.department_id,
       research_group_id: formData.research_group_id,
-      equipment_discount: formData.equipment_discount ?? 100
+      equipment_discount: formData.equipment_discount ?? 100,
+      animal_discount: formData.animal_discount ?? 100
     }
     
     // 省市区ID（可选，但必须同时提供或不提供）

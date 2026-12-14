@@ -29,6 +29,29 @@ export function getAnimalOrderDetail(id) {
 }
 
 /**
+ * 动物订购报价
+ * @param {Object} data - variety_id, specification_id, gender, quantity, user_id
+ */
+export function quoteAnimalOrder(data) {
+  return request({
+    url: '/support/animal-orders/quote',
+    method: 'POST',
+    data
+  })
+}
+
+/**
+ * 获取动物订单价格日志
+ * @param {number} id - 订单ID
+ */
+export function getAnimalOrderPriceLogs(id) {
+  return request({
+    url: `/support/animal-orders/${id}/price-logs`,
+    method: 'GET'
+  })
+}
+
+/**
  * 创建动物订购订单
  * @param {Object} data - 订单信息
  */
@@ -351,6 +374,54 @@ export function getAnimalRequirementDetail(id) {
   return request({
     url: `/support/animal-requirements/${id}`,
     method: 'GET'
+  })
+}
+
+/**
+ * 获取订购价格列表
+ * @param {Object} params - 查询参数
+ */
+export function getAnimalPriceList(params) {
+  return request({
+    url: '/support/animal-prices',
+    method: 'GET',
+    params
+  })
+}
+
+/**
+ * 新增订购价格
+ * @param {Object} data - 价格信息
+ */
+export function createAnimalPrice(data) {
+  return request({
+    url: '/support/animal-prices',
+    method: 'POST',
+    data
+  })
+}
+
+/**
+ * 更新订购价格
+ * @param {number} id - 价格ID
+ * @param {Object} data - 价格信息
+ */
+export function updateAnimalPrice(id, data) {
+  return request({
+    url: `/support/animal-prices/${id}`,
+    method: 'PUT',
+    data
+  })
+}
+
+/**
+ * 删除订购价格
+ * @param {number} id - 价格ID
+ */
+export function deleteAnimalPrice(id) {
+  return request({
+    url: `/support/animal-prices/${id}`,
+    method: 'DELETE'
   })
 }
 

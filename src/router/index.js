@@ -192,6 +192,12 @@ const routes = [
             meta: { title: '规格管理', permission: 'animal_specification:list' }
           },
           {
+            path: 'prices',
+            name: 'AnimalPriceList',
+            component: () => import('@/views/animal/price.vue'),
+            meta: { title: '订购价格', permission: 'animal_price:list' }
+          },
+          {
             path: 'requirements',
             name: 'AnimalRequirementList',
             component: () => import('@/views/animal/requirement.vue'),
