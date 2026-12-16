@@ -87,7 +87,7 @@
             </a-button>
             <a-popconfirm
               v-if="record.username !== 'admin' && userStore.hasPermission('administrator:delete')"
-              title="确定删除该管理员吗？"
+              title="确定删除该管理员吗？删除后该账号无法登录，历史审核记录会保留审核人姓名。"
               @confirm="handleDelete(record)"
             >
               <a-button type="link" danger size="small">
