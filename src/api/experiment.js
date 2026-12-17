@@ -270,3 +270,74 @@ export function exportExperimentOperations(params) {
   })
 }
 
+/**
+ * 实验代操作报价
+ * @param {Object} data
+ */
+export function quoteExperimentOperation(data) {
+  return request({
+    url: '/support/experiment-operations/quote',
+    method: 'POST',
+    data
+  })
+}
+
+/**
+ * 获取订单价格日志
+ * @param {number} id
+ */
+export function getExperimentPriceLogs(id) {
+  return request({
+    url: `/support/experiment-operations/${id}/price-logs`,
+    method: 'GET'
+  })
+}
+
+/**
+ * 获取操作价格列表
+ * @param {Object} params
+ */
+export function getExperimentPriceList(params) {
+  return request({
+    url: '/support/experiment-prices',
+    method: 'GET',
+    params
+  })
+}
+
+/**
+ * 新增操作价格
+ * @param {Object} data
+ */
+export function createExperimentPrice(data) {
+  return request({
+    url: '/support/experiment-prices',
+    method: 'POST',
+    data
+  })
+}
+
+/**
+ * 更新操作价格
+ * @param {number} id
+ * @param {Object} data
+ */
+export function updateExperimentPrice(id, data) {
+  return request({
+    url: `/support/experiment-prices/${id}`,
+    method: 'PUT',
+    data
+  })
+}
+
+/**
+ * 删除操作价格
+ * @param {number} id
+ */
+export function deleteExperimentPrice(id) {
+  return request({
+    url: `/support/experiment-prices/${id}`,
+    method: 'DELETE'
+  })
+}
+

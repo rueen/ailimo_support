@@ -157,6 +157,16 @@
           </div>
           <span v-if="!record.time_slots || record.time_slots.length === 0">-</span>
         </template>
+        <template v-if="column.key === 'amount'">
+          <div class="amount-cell">{{ formatMoney(record.amount, '询价') }}</div>
+          <div v-if="isExperimentAdjusted(record)" class="amount-sub">
+            <a-tag color="orange" style="margin-right: 4px">已调价</a-tag>
+            <span class="line-through">{{ formatMoney(experimentBeforeAdjust(record), '询价') }}</span>
+          </div>
+          <div v-else-if="!isBlankValue(record.amount) && Number(record.discount_rate) < 100" class="amount-sub">
+            {{ formatDiscount(record.discount_rate) }}
+          </div>
+        </template>
         <template v-if="column.key === 'status'">
           <a-tag :color="getStatusColor(record.status)">
             {{ getStatusText(record.status) }}
@@ -347,6 +357,87 @@
             placeholder="请输入备注信息"
           />
         </a-form-item>
+
+        <a-form-item label="操作费">
+          <a-spin :spinning="quoteLoading" size="small">
+            <span v-if="!canQuote" class="price-hint">请选择操作内容、动物类型，并填写数量</span>
+            <span v-else-if="quoteFailed" class="price-hint price-error">报价失败，请稍后重试</span>
+            <span v-else-if="quote && !quote.priced" class="price-hint">{{ quote.hint || '未设置单价（询价）' }}</span>
+            <span v-else-if="quote">
+              {{ formatMoney(quote.calculated_amount) }}
+              <span class="price-hint">
+                （{{ formatQuotedUnitPrice(quote) }} × {{ quote.billable_quantity }}
+                <template v-if="Number(quote.billable_quantity) !== Number(quote.quantity)">
+                  ，动物 {{ quote.quantity }} 只，不足按 {{ quote.billable_quantity }} 只
+                </template>
+                = {{ formatMoney(quote.original_amount) }}，{{ formatDiscount(quote.discount_rate) }}）
+              </span>
+            </span>
+            <span v-else class="price-hint">计算中...</span>
+          </a-spin>
+          <div v-if="quote?.price_note" class="price-hint">价格备注：{{ quote.price_note }}（不计入金额）</div>
+          <div v-if="formData.id && !factorsChanged" class="price-hint">未修改操作内容、动物类型、数量或用户，沿用下单时的操作费。</div>
+        </a-form-item>
+        <a-form-item label="操作费调整" name="manual_amount">
+          <a-input-number
+            v-model:value="formData.manual_amount"
+            :min="0"
+            :precision="2"
+            style="width: 100%"
+            placeholder="不填则使用计算金额，填 0 表示操作费改为 0"
+          />
+        </a-form-item>
+        <a-form-item v-if="!isBlankValue(formData.manual_amount)" label="操作费说明" name="price_remark">
+          <a-textarea v-model:value="formData.price_remark" :rows="2" placeholder="填写调整金额时必填" />
+        </a-form-item>
+
+        <a-form-item label="加班费">
+          <div v-if="!(quote?.overtime_detail || []).length" class="price-hint">
+            <template v-if="!quote">选择时段后计算</template>
+            <template v-else-if="missingOvertimeSnapshot">这笔订单没有加班费快照</template>
+            <template v-else>未选时段，加班费 0 元</template>
+          </div>
+          <div v-for="line in quote?.overtime_detail || []" :key="line.slot" class="overtime-line">
+            <div>
+              {{ line.date }} {{ line.start }}-{{ line.end }}
+              {{ line.day_type_text }}
+              {{ line.formula || line.hint || '不计' }}
+              <template v-if="!line.unpriced"> {{ formatMoney(line.amount) }}</template>
+            </div>
+            <div v-if="canEditHours(line)" class="hour-edit">
+              <span>实际小时</span>
+              <a-input-number
+                :value="hourDrafts[hourKey(line)]"
+                :min="0"
+                :max="9999.9"
+                :precision="1"
+                style="width: 140px"
+                @update:value="(value) => updateHour(line, value)"
+              />
+              <span class="price-hint">时段 {{ line.slot_hours }} 小时。填 0 只去掉小时费，按次费用仍保留。可以超过时段时长。</span>
+            </div>
+          </div>
+          <div v-if="quote" class="price-hint">
+            加班费合计：{{ formatMoney(quote.overtime_calculated, quote.overtime_hint || '询价') }}
+          </div>
+          <div v-if="formData.id && slotsChanged" class="price-hint">修改时段后按当前标准重算。实际小时需保存后再调整。</div>
+        </a-form-item>
+        <a-form-item label="加班费调整" name="overtime_manual_amount">
+          <a-input-number
+            v-model:value="formData.overtime_manual_amount"
+            :min="0"
+            :precision="2"
+            style="width: 100%"
+            placeholder="不填则使用各段合计。填 0 表示整单加班费改为 0，按次费用也去掉"
+          />
+        </a-form-item>
+        <a-form-item v-if="!isBlankValue(formData.overtime_manual_amount)" label="加班费说明" name="overtime_remark">
+          <a-textarea v-model:value="formData.overtime_remark" :rows="2" placeholder="填写调整金额时必填" />
+        </a-form-item>
+        <a-form-item label="订单金额">
+          <b class="amount-strong">{{ formatMoney(previewAmount, '询价') }}</b>
+          <span class="price-hint">操作费和加班费都有金额时才合计。折扣只作用于操作费。</span>
+        </a-form-item>
       </a-form>
     </a-modal>
 
@@ -429,6 +520,35 @@
         <a-descriptions-item label="备注" :span="2">
           {{ detailData.remark || '-' }}
         </a-descriptions-item>
+        <a-descriptions-item label="操作单价">
+          {{ isBlankValue(detailData.unit_price) ? '询价' : formatMoney(detailData.unit_price) }}
+        </a-descriptions-item>
+        <a-descriptions-item label="计费数量">
+          {{ detailData.billable_quantity ?? '-' }}
+        </a-descriptions-item>
+        <a-descriptions-item label="操作原价">{{ formatMoney(detailData.original_amount) }}</a-descriptions-item>
+        <a-descriptions-item label="用户折扣">{{ formatDiscount(detailData.discount_rate) }}</a-descriptions-item>
+        <a-descriptions-item label="操作费">{{ formatMoney(detailData.calculated_amount, '询价') }}</a-descriptions-item>
+        <a-descriptions-item label="操作费调整">{{ formatMoney(detailData.manual_amount) }}</a-descriptions-item>
+        <a-descriptions-item v-if="detailData.price_remark" label="操作费说明" :span="2">
+          {{ detailData.price_remark }}
+        </a-descriptions-item>
+        <a-descriptions-item label="加班明细" :span="2">
+          <div v-if="!(detailData.overtime_detail || []).length">-</div>
+          <div v-for="line in detailData.overtime_detail || []" :key="line.slot">
+            {{ line.date }} {{ line.start }}-{{ line.end }} {{ line.day_type_text }}
+            {{ line.formula || line.hint || '不计' }}
+            {{ line.unpriced ? '' : formatMoney(line.amount) }}
+          </div>
+        </a-descriptions-item>
+        <a-descriptions-item label="加班费">{{ formatMoney(detailData.overtime_calculated, '询价') }}</a-descriptions-item>
+        <a-descriptions-item label="加班费调整">{{ formatMoney(detailData.overtime_manual_amount) }}</a-descriptions-item>
+        <a-descriptions-item v-if="detailData.overtime_remark" label="加班费说明" :span="2">
+          {{ detailData.overtime_remark }}
+        </a-descriptions-item>
+        <a-descriptions-item label="订单金额">
+          <b class="amount-strong">{{ formatMoney(detailData.amount, '询价') }}</b>
+        </a-descriptions-item>
         <a-descriptions-item label="下单用户" :span="2">
           <div>{{ detailData.user?.name || '-' }}</div>
           <div>{{ detailData.user?.phone || '-' }}</div>
@@ -458,12 +578,13 @@
           {{ detailData.updated_at }}
         </a-descriptions-item>
       </a-descriptions>
+      <PriceLogTimeline :logs="priceLogs" :loading="priceLogsLoading" />
     </a-modal>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import dayjs from 'dayjs'
@@ -485,8 +606,12 @@ import {
   cancelExperimentOperation,
   getOperationContentOptions,
   getExperimentTimeSlotOptions,
-  exportExperimentOperations
+  exportExperimentOperations,
+  quoteExperimentOperation,
+  getExperimentPriceLogs
 } from '@/api/experiment'
+import PriceLogTimeline from '@/components/PriceLogTimeline.vue'
+import { formatMoney, formatDiscount, formatExperimentPrice, isBlankValue } from '@/utils/price'
 import { exportToExcel, ORDER_STATUS_MAP } from '@/utils/export'
 import { getAnimalTypeOptions, getHandlerOptions } from '@/api/config'
 import { getUserList } from '@/api/user'
@@ -570,6 +695,7 @@ const columns = [
     width: 120,
   },
   { title: '预约时间', key: 'time_slots', width: 100 },
+  { title: '金额', key: 'amount', width: 150 },
   { title: '状态', key: 'status', width: 100 },
   { title: '操作', key: 'action', fixed: 'right', width: 200 }
 ]
@@ -632,6 +758,25 @@ const getStatusColor = (status) => {
   return colorMap[status] || 'default'
 }
 
+/**
+ * 操作费或加班费被手工改过
+ * @param {Object} record
+ * @returns {boolean}
+ */
+const isExperimentAdjusted = (record) => (
+  !isBlankValue(record?.manual_amount) || !isBlankValue(record?.overtime_manual_amount)
+)
+
+/**
+ * 调价前的订单金额：操作费计算值加加班费计算值
+ * @param {Object} record
+ * @returns {number|null}
+ */
+const experimentBeforeAdjust = (record) => {
+  if (isBlankValue(record?.calculated_amount) || isBlankValue(record?.overtime_calculated)) return null
+  return Math.round((Number(record.calculated_amount) + Number(record.overtime_calculated)) * 100) / 100
+}
+
 // ========== 新增/编辑订单 ==========
 
 const modalVisible = ref(false)
@@ -651,7 +796,12 @@ const formData = reactive({
     }
   ],
   remark: '',
-  originalTimeSlots: null
+  originalTimeSlots: null,
+  originalFactors: null,
+  manual_amount: null,
+  price_remark: '',
+  overtime_manual_amount: null,
+  overtime_remark: ''
 })
 
 const formRules = {
@@ -681,10 +831,267 @@ const formRules = {
       },
       trigger: 'change'
     }
-  ]
+  ],
+  price_remark: [{
+    validator: () => {
+      if (!isBlankValue(formData.manual_amount) && !String(formData.price_remark || '').trim()) {
+        return Promise.reject('请填写操作费调价说明')
+      }
+      return Promise.resolve()
+    },
+    trigger: 'blur'
+  }],
+  overtime_remark: [{
+    validator: () => {
+      if (!isBlankValue(formData.overtime_manual_amount) && !String(formData.overtime_remark || '').trim()) {
+        return Promise.reject('请填写加班费调整说明')
+      }
+      return Promise.resolve()
+    },
+    trigger: 'blur'
+  }]
 }
 
 // 选项数据
+const emptyPriceFields = () => ({
+  manual_amount: null,
+  price_remark: '',
+  overtime_manual_amount: null,
+  overtime_remark: ''
+})
+
+const quote = ref(null)
+const quoteLoading = ref(false)
+const quoteFailed = ref(false)
+const hourDrafts = ref({})
+let quoteTimer = null
+let quoteSeq = 0
+
+/**
+ * 把表单里的日期和时段拼成订单使用的字符串
+ * @returns {string[]}
+ */
+const buildTimeSlots = () => {
+  const timeSlots = []
+  formData.selectedDates.forEach((dateItem) => {
+    if (dateItem.date && dateItem.slots && dateItem.slots.length > 0) {
+      dateItem.slots.forEach((slot) => {
+        timeSlots.push(`${dateItem.date} ${slot}`)
+      })
+    }
+  })
+  return timeSlots
+}
+
+/**
+ * 加班明细行的匹配键
+ * @param {{ date: string, start: string, end: string }} line
+ * @returns {string}
+ */
+const hourKey = (line) => `${line.date}|${line.start}|${line.end}`
+
+const canQuote = computed(() => {
+  const quantity = Number(formData.quantity)
+  return !!formData.operation_content_id
+    && !!formData.animal_type_id
+    && Number.isInteger(quantity)
+    && quantity >= 1
+    && quantity <= 99999
+})
+
+const factorsChanged = computed(() => {
+  if (!formData.id || !formData.originalFactors) return true
+  const original = formData.originalFactors
+  return Number(formData.operation_content_id) !== Number(original.operation_content_id)
+    || Number(formData.animal_type_id) !== Number(original.animal_type_id)
+    || Number(formData.quantity) !== Number(original.quantity)
+    || Number(formData.user_id) !== Number(original.user_id)
+})
+
+const slotsChanged = computed(() => {
+  if (!formData.id) return true
+  const current = buildTimeSlots().slice().sort().join('|')
+  const original = (formData.originalTimeSlots || []).slice().sort().join('|')
+  return current !== original
+})
+
+/**
+ * 旧订单没有加班快照，且这次没有改时段
+ * @returns {boolean}
+ */
+const missingOvertimeSnapshot = computed(() => (
+  !!formData.id
+  && !slotsChanged.value
+  && !!quote.value
+  && (quote.value.overtime_detail === null || quote.value.overtime_detail === undefined)
+))
+
+/**
+ * 报价里的单价。目录没有单位时只显示金额
+ * @param {Object} quoted
+ * @returns {string}
+ */
+const formatQuotedUnitPrice = (quoted) => {
+  if (isBlankValue(quoted?.unit_price)) return '询价'
+  if (isBlankValue(quoted?.unit_label)) return formatMoney(quoted.unit_price)
+  return formatExperimentPrice(quoted.unit_price, quoted.unit_label)
+}
+
+/**
+ * 导出用的最终费用。空值写成询价
+ * @param {number|string|null} amount
+ * @returns {number|string}
+ */
+const formatExportFee = (amount) => (isBlankValue(amount) ? '询价' : amount)
+
+/**
+ * 按次加小时、按小时的行可以改实际小时。改了时段后先按新标准重算。
+ * @param {Object} line
+ * @returns {boolean}
+ */
+const canEditHours = (line) => {
+  if (!formData.id || slotsChanged.value) return false
+  const type = Number(line.charge_type)
+  return type === 2 || type === 3
+}
+
+/**
+ * 操作费、加班费各自取调整金额，两边都有数才得出订单金额
+ * @returns {number|null}
+ */
+const previewAmount = computed(() => {
+  if (!quote.value) return null
+  const operationAmount = isBlankValue(formData.manual_amount)
+    ? quote.value.calculated_amount
+    : Number(formData.manual_amount)
+  const overtimeAmount = isBlankValue(formData.overtime_manual_amount)
+    ? quote.value.overtime_calculated
+    : Number(formData.overtime_manual_amount)
+  if (isBlankValue(operationAmount) || isBlankValue(overtimeAmount)) return null
+  return Math.round((Number(operationAmount) + Number(overtimeAmount)) * 100) / 100
+})
+
+/**
+ * 记录实际小时。留空表示仍用该段原来的小时。
+ * @param {Object} line
+ * @param {number|null} value
+ */
+const updateHour = (line, value) => {
+  hourDrafts.value = { ...hourDrafts.value, [hourKey(line)]: value }
+}
+
+/**
+ * 提交给报价接口的实际小时
+ * @returns {Array|undefined}
+ */
+const buildOvertimeHours = () => {
+  if (!formData.id || slotsChanged.value) return undefined
+  return Object.entries(hourDrafts.value).map(([key, actualHours]) => {
+    const [date, start, end] = key.split('|')
+    return { date, start, end, actual_hours: actualHours }
+  })
+}
+
+/**
+ * 向服务端询价。编辑未改动的部分沿用订单快照。
+ */
+const refreshQuote = () => {
+  clearTimeout(quoteTimer)
+  const seq = ++quoteSeq
+  if (!modalVisible.value || !canQuote.value) {
+    quote.value = null
+    quoteFailed.value = false
+    quoteLoading.value = false
+    return
+  }
+  quoteLoading.value = true
+  quoteFailed.value = false
+  quoteTimer = setTimeout(async () => {
+    try {
+      const res = await quoteExperimentOperation({
+        order_id: formData.id || undefined,
+        user_id: formData.user_id,
+        operation_content_id: formData.operation_content_id,
+        animal_type_id: formData.animal_type_id,
+        quantity: formData.quantity,
+        time_slots: buildTimeSlots(),
+        overtime_hours: buildOvertimeHours()
+      })
+      if (seq !== quoteSeq) return
+      quote.value = res.data
+    } catch (error) {
+      if (seq !== quoteSeq) return
+      quote.value = null
+      quoteFailed.value = true
+      console.error('获取报价失败：', error)
+    } finally {
+      if (seq === quoteSeq) quoteLoading.value = false
+    }
+  }, 300)
+}
+
+watch(
+  () => [
+    modalVisible.value,
+    formData.user_id,
+    formData.operation_content_id,
+    formData.animal_type_id,
+    formData.quantity,
+    formData.selectedDates.map((item) => `${item.date || ''}:${(item.slots || []).join(',')}`).join(';'),
+    JSON.stringify(hourDrafts.value)
+  ],
+  refreshQuote
+)
+
+/**
+ * 计价因素或时段改动后清掉对应的调整金额，改回原值时恢复。
+ * @param {boolean} changed
+ * @param {boolean|undefined} wasChanged
+ * @param {'operation'|'overtime'} side
+ */
+const syncAdjustment = (changed, wasChanged, side) => {
+  if (!formData.id || wasChanged === undefined) return
+  const original = formData.originalFactors || {}
+  if (side === 'operation') {
+    if (changed && !wasChanged) {
+      formData.manual_amount = null
+      formData.price_remark = ''
+    } else if (!changed && wasChanged && isBlankValue(formData.manual_amount) && !String(formData.price_remark || '').trim()) {
+      formData.manual_amount = original.manual_amount ?? null
+      formData.price_remark = original.price_remark || ''
+    }
+    return
+  }
+  if (changed && !wasChanged) {
+    formData.overtime_manual_amount = null
+    formData.overtime_remark = ''
+  } else if (!changed && wasChanged && isBlankValue(formData.overtime_manual_amount) && !String(formData.overtime_remark || '').trim()) {
+    formData.overtime_manual_amount = original.overtime_manual_amount ?? null
+    formData.overtime_remark = original.overtime_remark || ''
+  }
+}
+
+watch(factorsChanged, (changed, wasChanged) => syncAdjustment(changed, wasChanged, 'operation'))
+watch(slotsChanged, (changed, wasChanged) => syncAdjustment(changed, wasChanged, 'overtime'))
+
+/**
+ * 从已保存的加班明细取出可编辑的实际小时
+ * @param {Array|null} detail
+ * @returns {Object}
+ */
+const draftsFromDetail = (detail) => {
+  const drafts = {}
+  ;(detail || []).forEach((line) => {
+    const type = Number(line.charge_type)
+    if ((type === 2 || type === 3) && line.date) {
+      drafts[hourKey(line)] = line.actual_hours === null || line.actual_hours === undefined
+        ? null
+        : Number(line.actual_hours)
+    }
+  })
+  return drafts
+}
+
 const animalTypeOptions = ref([])
 const operationContentOptions = ref([])
 const timeSlotOptions = ref([])
@@ -800,8 +1207,12 @@ const handleAdd = () => {
       }
     ],
     remark: '',
-    originalTimeSlots: null
+    originalTimeSlots: null,
+    originalFactors: null,
+    ...emptyPriceFields()
   })
+  hourDrafts.value = {}
+  quote.value = null
   userOptions.value = []
   
   // 加载第一个日期的时间段选项
@@ -849,8 +1260,25 @@ const handleEdit = async (record) => {
     quantity: record.quantity,
     selectedDates: selectedDates,
     remark: record.remark || '',
-    originalTimeSlots: originalTimeSlots
+    originalTimeSlots: originalTimeSlots,
+    originalFactors: {
+      operation_content_id: record.operation_content?.id,
+      animal_type_id: record.animal_type?.id,
+      quantity: record.quantity,
+      user_id: record.user?.id,
+      manual_amount: record.manual_amount ?? null,
+      price_remark: record.price_remark || '',
+      overtime_manual_amount: record.overtime_manual_amount ?? null,
+      overtime_remark: record.overtime_remark || ''
+    },
+    manual_amount: record.manual_amount === null || record.manual_amount === undefined ? null : Number(record.manual_amount),
+    price_remark: record.price_remark || '',
+    overtime_manual_amount: record.overtime_manual_amount === null || record.overtime_manual_amount === undefined
+      ? null
+      : Number(record.overtime_manual_amount),
+    overtime_remark: record.overtime_remark || ''
   })
+  hourDrafts.value = draftsFromDetail(record.overtime_detail)
   
   // 设置用户选项
   if (record.user) {
@@ -870,15 +1298,7 @@ const handleSubmit = async () => {
   try {
     await formRef.value.validate()
     
-    // 将 selectedDates 转换成 time_slots 格式
-    const timeSlots = []
-    formData.selectedDates.forEach(dateItem => {
-      if (dateItem.date && dateItem.slots && dateItem.slots.length > 0) {
-        dateItem.slots.forEach(slot => {
-          timeSlots.push(`${dateItem.date} ${slot}`)
-        })
-      }
-    })
+    const timeSlots = buildTimeSlots()
     
     const data = {
       user_id: formData.user_id,
@@ -886,8 +1306,14 @@ const handleSubmit = async () => {
       animal_type_id: formData.animal_type_id,
       quantity: formData.quantity,
       time_slots: timeSlots,
-      remark: formData.remark
+      remark: formData.remark,
+      manual_amount: formData.manual_amount,
+      price_remark: formData.price_remark,
+      overtime_manual_amount: formData.overtime_manual_amount,
+      overtime_remark: formData.overtime_remark
     }
+    const overtimeHours = buildOvertimeHours()
+    if (overtimeHours) data.overtime_hours = overtimeHours
     
     if (formData.id) {
       await updateExperimentOperation(formData.id, data)
@@ -1116,14 +1542,22 @@ const handleCancel = async (record) => {
 
 const detailModalVisible = ref(false)
 const detailData = ref({})
+const priceLogs = ref([])
+const priceLogsLoading = ref(false)
 
 const handleView = async (record) => {
   try {
+    priceLogs.value = []
     const res = await getExperimentOperationDetail(record.id)
     detailData.value = res.data
     detailModalVisible.value = true
+    priceLogsLoading.value = true
+    const logs = await getExperimentPriceLogs(record.id)
+    priceLogs.value = logs.data || []
   } catch (error) {
     console.error('获取详情失败：', error)
+  } finally {
+    priceLogsLoading.value = false
   }
 }
 
@@ -1170,6 +1604,11 @@ const handleExport = async () => {
       { header: '动物类型', render: (r) => r.animal_type?.name || '', width: 12 },
       { header: '操作内容', render: (r) => r.operation_content?.name || '', width: 12 },
       { header: '动物数量', key: 'quantity', width: 10 },
+      { header: '计费数量', key: 'billable_quantity', width: 10 },
+      { header: '操作单价', render: (r) => (isBlankValue(r.unit_price) ? '询价' : r.unit_price), width: 12 },
+      { header: '操作费', render: (r) => formatExportFee(isBlankValue(r.manual_amount) ? r.calculated_amount : r.manual_amount), width: 12 },
+      { header: '加班费', render: (r) => formatExportFee(isBlankValue(r.overtime_manual_amount) ? r.overtime_calculated : r.overtime_manual_amount), width: 12 },
+      { header: '订单金额', render: (r) => (isBlankValue(r.amount) ? '询价' : r.amount), width: 12 },
       { header: '预约时段', render: (r) => (r.time_slots || []).join('，'), width: 40 },
       { header: '备注', key: 'remark', width: 20 },
       { header: '订单状态', render: (r) => ORDER_STATUS_MAP[r.status] || '', width: 12 },
@@ -1210,6 +1649,43 @@ onMounted(() => {
 
   .action-bar {
     margin-bottom: 16px;
+  }
+
+  .price-hint {
+    color: #999;
+    font-size: 12px;
+  }
+
+  .price-error {
+    color: #cf1322;
+  }
+
+  .amount-strong {
+    color: #cf1322;
+  }
+
+  .amount-cell {
+    font-weight: 500;
+  }
+
+  .amount-sub {
+    color: #999;
+    font-size: 12px;
+  }
+
+  .line-through {
+    text-decoration: line-through;
+  }
+
+  .overtime-line {
+    margin-bottom: 8px;
+  }
+
+  .hour-edit {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
   }
 }
 

@@ -154,6 +154,12 @@ const routes = [
             meta: { title: '操作内容管理', permission: 'operation_content:list' }
           },
           {
+            path: 'prices',
+            name: 'ExperimentPriceList',
+            component: () => import('@/views/experiment/price.vue'),
+            meta: { title: '操作价格', permission: 'experiment_price:list' }
+          },
+          {
             path: 'time-slots',
             name: 'ExperimentTimeSlotList',
             component: () => import('@/views/experiment/time-slot.vue'),
@@ -312,6 +318,12 @@ const routes = [
             name: 'SystemConfigList',
             component: () => import('@/views/system/system-config.vue'),
             meta: { title: '系统配置', permission: 'system_config' }
+          },
+          {
+            path: 'holidays',
+            name: 'HolidayCalendar',
+            component: () => import('@/views/system/holiday.vue'),
+            meta: { title: '节假日', permission: 'holiday:list' }
           }
         ]
       }

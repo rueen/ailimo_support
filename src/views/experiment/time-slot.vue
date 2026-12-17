@@ -22,6 +22,12 @@
         <template v-if="column.key === 'display_time'">
           {{ record.display_time || `${record.start_time}-${record.end_time}` }}
         </template>
+        <template v-else-if="column.key === 'weekday'">
+          {{ formatCharge(record.weekday_charge_type, record.weekday_fee, record.weekday_hourly_rate) }}
+        </template>
+        <template v-else-if="column.key === 'weekend'">
+          {{ formatCharge(record.weekend_charge_type, record.weekend_fee, record.weekend_hourly_rate) }}
+        </template>
         <template v-else-if="column.key === 'status'">
           <a-badge
             :status="record.status === 1 ? 'success' : 'default'"
@@ -107,6 +113,26 @@
             <a-radio :value="0">禁用</a-radio>
           </a-radio-group>
         </a-form-item>
+        <a-divider>工作日加班</a-divider>
+        <a-form-item label="计费方式">
+          <a-select v-model:value="formData.weekday_charge_type" :options="chargeOptions" />
+        </a-form-item>
+        <a-form-item v-if="needsFee(formData.weekday_charge_type)" label="每次金额">
+          <a-input-number v-model:value="formData.weekday_fee" :min="0" :precision="2" style="width: 100%" />
+        </a-form-item>
+        <a-form-item v-if="needsRate(formData.weekday_charge_type)" label="小时单价">
+          <a-input-number v-model:value="formData.weekday_hourly_rate" :min="0" :precision="2" style="width: 100%" />
+        </a-form-item>
+        <a-divider>周末加班</a-divider>
+        <a-form-item label="计费方式">
+          <a-select v-model:value="formData.weekend_charge_type" :options="chargeOptions" />
+        </a-form-item>
+        <a-form-item v-if="needsFee(formData.weekend_charge_type)" label="每次金额">
+          <a-input-number v-model:value="formData.weekend_fee" :min="0" :precision="2" style="width: 100%" />
+        </a-form-item>
+        <a-form-item v-if="needsRate(formData.weekend_charge_type)" label="小时单价">
+          <a-input-number v-model:value="formData.weekend_hourly_rate" :min="0" :precision="2" style="width: 100%" />
+        </a-form-item>
       </a-form>
     </a-modal>
   </div>
@@ -134,7 +160,9 @@ const columns = [
   { title: '开始时间', dataIndex: 'start_time', width: 120 },
   { title: '结束时间', dataIndex: 'end_time', width: 120 },
   { title: '描述', dataIndex: 'description', ellipsis: true },
-  { title: '排序', dataIndex: 'sort_order', width: 100 },
+  { title: '工作日加班', key: 'weekday', width: 160 },
+  { title: '周末加班', key: 'weekend', width: 180 },
+  { title: '排序', dataIndex: 'sort_order', width: 80 },
   { title: '状态', key: 'status', width: 100 },
   { title: '操作', key: 'action', fixed: 'right', width: 200 }
 ]
@@ -156,13 +184,59 @@ const fetchTableData = async () => {
 const modalVisible = ref(false)
 const modalTitle = ref('新增时间段')
 const formRef = ref()
+const chargeOptions = [
+  { label: '不计', value: 0 },
+  { label: '按次', value: 1 },
+  { label: '按小时', value: 2 },
+  { label: '按次加小时', value: 3 }
+]
+
+/**
+ * 该计费方式是否需要每次金额
+ * @param {number} type
+ * @returns {boolean}
+ */
+const needsFee = (type) => type === 1 || type === 3
+
+/**
+ * 该计费方式是否需要小时单价
+ * @param {number} type
+ * @returns {boolean}
+ */
+const needsRate = (type) => type === 2 || type === 3
+
+/**
+ * 列表中的加班标准文案
+ * @param {number} type
+ * @param {number|null} fee
+ * @param {number|null} rate
+ * @returns {string}
+ */
+const formatCharge = (type, fee, rate) => {
+  const money = (value) => (value === null || value === undefined || value === '' ? '-' : `¥${Number(value).toFixed(2)}`)
+  if (Number(type) === 1) return `按次 ${money(fee)}`
+  if (Number(type) === 2) return `按小时 ${money(rate)}`
+  if (Number(type) === 3) return `按次加小时 ${money(fee)} + ${money(rate)}/小时`
+  return '不计'
+}
+
+const emptyCharge = () => ({
+  weekday_charge_type: 0,
+  weekday_fee: null,
+  weekday_hourly_rate: null,
+  weekend_charge_type: 0,
+  weekend_fee: null,
+  weekend_hourly_rate: null
+})
+
 const formData = reactive({
   id: null,
   start_time: null,
   end_time: null,
   description: '',
   sort_order: 0,
-  status: 1
+  status: 1,
+  ...emptyCharge()
 })
 
 const formRules = {
@@ -180,7 +254,8 @@ const handleAdd = () => {
     end_time: null,
     description: '',
     sort_order: 0,
-    status: 1
+    status: 1,
+    ...emptyCharge()
   })
 }
 
@@ -193,19 +268,55 @@ const handleEdit = (record) => {
     end_time: record.end_time,
     description: record.description,
     sort_order: record.sort_order,
-    status: record.status
+    status: record.status,
+    weekday_charge_type: Number(record.weekday_charge_type) || 0,
+    weekday_fee: record.weekday_fee === null ? null : Number(record.weekday_fee),
+    weekday_hourly_rate: record.weekday_hourly_rate === null ? null : Number(record.weekday_hourly_rate),
+    weekend_charge_type: Number(record.weekend_charge_type) || 0,
+    weekend_fee: record.weekend_fee === null ? null : Number(record.weekend_fee),
+    weekend_hourly_rate: record.weekend_hourly_rate === null ? null : Number(record.weekend_hourly_rate)
   })
+}
+
+/**
+ * 按次、按小时需要对应金额，0 有效，留空无效
+ * @param {number} type
+ * @param {number|null} fee
+ * @param {number|null} rate
+ * @param {string} label
+ * @returns {string|null}
+ */
+const chargeError = (type, fee, rate, label) => {
+  if (needsFee(type) && (fee === null || fee === undefined || fee === '')) return `请填写${label}每次金额`
+  if (needsRate(type) && (rate === null || rate === undefined || rate === '')) return `请填写${label}小时单价`
+  return null
 }
 
 const handleSubmit = async () => {
   try {
     await formRef.value.validate()
+    if (formData.start_time && formData.end_time && formData.start_time >= formData.end_time) {
+      message.error('结束时间必须大于开始时间')
+      return
+    }
+    const error = chargeError(formData.weekday_charge_type, formData.weekday_fee, formData.weekday_hourly_rate, '工作日')
+      || chargeError(formData.weekend_charge_type, formData.weekend_fee, formData.weekend_hourly_rate, '周末')
+    if (error) {
+      message.warning(error)
+      return
+    }
     const data = {
       start_time: formData.start_time,
       end_time: formData.end_time,
       description: formData.description,
       sort_order: formData.sort_order,
-      status: formData.status
+      status: formData.status,
+      weekday_charge_type: formData.weekday_charge_type,
+      weekday_fee: formData.weekday_fee,
+      weekday_hourly_rate: formData.weekday_hourly_rate,
+      weekend_charge_type: formData.weekend_charge_type,
+      weekend_fee: formData.weekend_fee,
+      weekend_hourly_rate: formData.weekend_hourly_rate
     }
     
     if (formData.id) {

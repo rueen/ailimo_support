@@ -49,3 +49,14 @@ export function formatAnimalPrice(price) {
   if (isBlankValue(price)) return '询价'
   return `${formatMoney(price)}/只`
 }
+
+/**
+ * 格式化实验代操作单价
+ * @param {number|string|null} price
+ * @param {string} [unit]
+ * @returns {string}
+ */
+export function formatExperimentPrice(price, unit = '只') {
+  if (isBlankValue(price)) return '询价'
+  return `${formatMoney(price)}/${unit || '只'}`
+}
