@@ -27,6 +27,12 @@ const routes = [
         component: () => import('@/views/dashboard/index.vue'),
         meta: { title: '工作台', icon: 'HomeOutlined', permission: 'dashboard' }
       },
+      {
+        path: 'data-statistics',
+        name: 'DataStatistics',
+        component: () => import('@/views/statistics/user-amount.vue'),
+        meta: { title: '数据统计', icon: 'BarChartOutlined', permission: 'statistics:user_amount' }
+      },
       // 用户管理
       {
         path: 'users',

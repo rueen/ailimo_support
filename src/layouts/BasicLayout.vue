@@ -119,7 +119,8 @@ import {
   AppstoreOutlined,
   BulbOutlined,
   ShoppingOutlined,
-  MedicineBoxOutlined
+  MedicineBoxOutlined,
+  BarChartOutlined
 } from '@ant-design/icons-vue'
 import { useUserStore, useAppStore } from '@/store'
 import { changePassword } from '@/api/auth'
@@ -151,7 +152,8 @@ const iconMap = {
   AppstoreOutlined,
   BulbOutlined,
   ShoppingOutlined,
-  MedicineBoxOutlined
+  MedicineBoxOutlined,
+  BarChartOutlined
 }
 
 /**
