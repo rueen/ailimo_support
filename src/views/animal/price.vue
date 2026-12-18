@@ -1,5 +1,41 @@
 <template>
   <div class="animal-price-container">
+    <div class="fee-config">
+      <a-form layout="inline">
+        <a-form-item label="默认运费">
+          <a-input-number
+            v-model:value="feeDefaults.shipping_fee"
+            :min="0"
+            :max="99999999"
+            :precision="2"
+            :disabled="!canUpdateFee || !feeLoaded || feeSaving"
+            addon-before="¥"
+            addon-after="/单"
+            style="width: 180px"
+          />
+        </a-form-item>
+        <a-form-item label="默认包装费">
+          <a-input-number
+            v-model:value="feeDefaults.packaging_fee"
+            :min="0"
+            :max="99999999"
+            :precision="2"
+            :disabled="!canUpdateFee || !feeLoaded || feeSaving"
+            addon-before="¥"
+            addon-after="/单"
+            style="width: 180px"
+          />
+        </a-form-item>
+        <a-form-item v-if="canUpdateFee">
+          <a-button type="primary" :loading="feeSaving" :disabled="!feeLoaded" @click="saveFeeDefaults">
+            保存默认费用
+          </a-button>
+        </a-form-item>
+      </a-form>
+      <div v-if="feeLoadFailed" class="price-hint">默认费用加载失败，请刷新页面后再保存。</div>
+      <div class="price-hint">按单收取，不乘数量、不参与折扣。品系和规格留空时使用这里的金额。修改默认值不影响已有订单。</div>
+    </div>
+
     <div class="search-form">
       <a-form layout="inline" :model="searchForm">
         <a-form-item label="品牌">
@@ -69,13 +105,19 @@
       :data-source="tableData"
       :loading="loading"
       :pagination="pagination"
-      :scroll="{ x: 1100 }"
+      :scroll="{ x: 1400 }"
       row-key="id"
       @change="handleTableChange"
     >
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'price'">
           {{ formatCatalogPrice(record) }}
+        </template>
+        <template v-else-if="column.key === 'shipping_fee'">
+          {{ formatFeeColumn(record.shipping_fee, savedFeeDefaults.shipping_fee) }}
+        </template>
+        <template v-else-if="column.key === 'packaging_fee'">
+          {{ formatFeeColumn(record.packaging_fee, savedFeeDefaults.packaging_fee) }}
         </template>
         <template v-else-if="column.key === 'action'">
           <a-space>
@@ -185,6 +227,31 @@
             />
           </a-form-item>
         </template>
+        <a-form-item label="运费" name="shipping_fee">
+          <a-input-number
+            v-model:value="formData.shipping_fee"
+            :min="0"
+            :max="99999999"
+            :precision="2"
+            addon-before="¥"
+            addon-after="/单"
+            :placeholder="feePlaceholder(savedFeeDefaults.shipping_fee)"
+            style="width: 100%"
+          />
+        </a-form-item>
+        <a-form-item label="包装费" name="packaging_fee">
+          <a-input-number
+            v-model:value="formData.packaging_fee"
+            :min="0"
+            :max="99999999"
+            :precision="2"
+            addon-before="¥"
+            addon-after="/单"
+            :placeholder="feePlaceholder(savedFeeDefaults.packaging_fee)"
+            style="width: 100%"
+          />
+          <div class="price-hint">留空跟随上方的全局默认。填 0 表示这项免费。不按性别、数量区分。</div>
+        </a-form-item>
         <a-form-item label="价格备注" name="price_note">
           <a-textarea
             v-model:value="formData.price_note"
@@ -199,7 +266,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { message } from 'ant-design-vue'
 import { SearchOutlined, ReloadOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import {
@@ -207,11 +274,13 @@ import {
   createAnimalPrice,
   updateAnimalPrice,
   deleteAnimalPrice,
+  getAnimalFeeConfig,
+  updateAnimalFeeConfig,
   getAnimalBrandOptions,
   getAnimalVarietyOptions,
   getAnimalSpecificationOptions
 } from '@/api/animal'
-import { formatAnimalPrice } from '@/utils/price'
+import { formatAnimalPrice, formatMoney, isBlankValue } from '@/utils/price'
 import { useUserStore } from '@/store'
 
 const userStore = useUserStore()
@@ -254,6 +323,8 @@ const columns = [
     customRender: ({ record }) => record.specification?.name || '-'
   },
   { title: '单价', key: 'price', width: 220 },
+  { title: '运费', key: 'shipping_fee', width: 140 },
+  { title: '包装费', key: 'packaging_fee', width: 140 },
   { title: '价格备注', dataIndex: 'price_note', width: 200, ellipsis: true },
   { title: '操作', key: 'action', fixed: 'right', width: 140 }
 ]
@@ -268,6 +339,101 @@ const formatCatalogPrice = (record) => {
     return `雌 ${formatAnimalPrice(record.female_price)} / 雄 ${formatAnimalPrice(record.male_price)}`
   }
   return formatAnimalPrice(record.price)
+}
+
+const canUpdateFee = computed(() => userStore.hasPermission('animal_price:update'))
+
+const feeDefaults = reactive({
+  shipping_fee: null,
+  packaging_fee: null
+})
+const savedFeeDefaults = reactive({
+  shipping_fee: null,
+  packaging_fee: null
+})
+const feeLoaded = ref(false)
+const feeLoadFailed = ref(false)
+const feeSaving = ref(false)
+
+/**
+ * 金额输入占位，提示留空时使用的全局默认
+ * @param {number|null} amount
+ * @returns {string}
+ */
+const feePlaceholder = (amount) => (
+  isBlankValue(amount) ? '留空则使用全局默认' : `留空则 ${Number(amount)} 元`
+)
+
+/**
+ * 列表中的运费或包装费。空值显示已保存的全局默认，不跟随未保存的输入。
+ * @param {number|string|null} value
+ * @param {number|null} fallback
+ * @returns {string}
+ */
+const formatFeeColumn = (value, fallback) => {
+  if (isBlankValue(value)) {
+    if (isBlankValue(fallback)) return '默认 —'
+    return `默认 ${formatMoney(fallback)}`
+  }
+  return formatMoney(value)
+}
+
+/**
+ * 把接口金额转成数字。空值保持 null。
+ * @param {*} value
+ * @returns {number|null}
+ */
+const toFeeInput = (value) => (isBlankValue(value) ? null : Number(value))
+
+/**
+ * 读取全局默认运费和包装费
+ */
+const loadFeeDefaults = async () => {
+  feeLoaded.value = false
+  feeLoadFailed.value = false
+  try {
+    const res = await getAnimalFeeConfig()
+    const shipping = Number(res.data?.shipping_fee)
+    const packaging = Number(res.data?.packaging_fee)
+    if (!Number.isFinite(shipping) || !Number.isFinite(packaging)) {
+      throw new Error('默认费用无效')
+    }
+    feeDefaults.shipping_fee = shipping
+    feeDefaults.packaging_fee = packaging
+    savedFeeDefaults.shipping_fee = shipping
+    savedFeeDefaults.packaging_fee = packaging
+    feeLoaded.value = true
+  } catch (error) {
+    feeLoadFailed.value = true
+    console.error('获取默认运费包装费失败：', error)
+  }
+}
+
+/**
+ * 保存全局默认运费和包装费
+ */
+const saveFeeDefaults = async () => {
+  if (!feeLoaded.value) return
+  if (isBlankValue(feeDefaults.shipping_fee) || isBlankValue(feeDefaults.packaging_fee)) {
+    message.warning('请填写默认运费和默认包装费')
+    return
+  }
+  try {
+    feeSaving.value = true
+    const shippingFee = Number(feeDefaults.shipping_fee)
+    const packagingFee = Number(feeDefaults.packaging_fee)
+    await updateAnimalFeeConfig({
+      shipping_fee: shippingFee,
+      packaging_fee: packagingFee
+    })
+    savedFeeDefaults.shipping_fee = shippingFee
+    savedFeeDefaults.packaging_fee = packagingFee
+    message.success('默认费用已保存')
+  } catch (error) {
+    console.error('保存默认运费包装费失败：', error)
+  } finally {
+    feeSaving.value = false
+  }
 }
 
 /**
@@ -345,6 +511,8 @@ const formData = reactive({
   price: null,
   female_price: null,
   male_price: null,
+  shipping_fee: null,
+  packaging_fee: null,
   price_note: ''
 })
 
@@ -380,6 +548,8 @@ const handleAdd = () => {
     price: null,
     female_price: null,
     male_price: null,
+    shipping_fee: null,
+    packaging_fee: null,
     price_note: ''
   })
   formVarietyOptions.value = []
@@ -401,6 +571,8 @@ const handleEdit = async (record) => {
     price: record.price,
     female_price: record.female_price,
     male_price: record.male_price,
+    shipping_fee: toFeeInput(record.shipping_fee),
+    packaging_fee: toFeeInput(record.packaging_fee),
     price_note: record.price_note || ''
   })
   if (formData.brand_id) {
@@ -423,6 +595,8 @@ const handleSubmit = async () => {
       price: formData.split_by_gender ? null : formData.price,
       female_price: formData.split_by_gender ? formData.female_price : null,
       male_price: formData.split_by_gender ? formData.male_price : null,
+      shipping_fee: formData.shipping_fee,
+      packaging_fee: formData.packaging_fee,
       price_note: formData.price_note
     }
     if (formData.id) {
@@ -477,12 +651,21 @@ const loadOptions = async () => {
 
 onMounted(() => {
   loadOptions()
+  loadFeeDefaults()
   fetchTableData()
 })
 </script>
 
 <style lang="less" scoped>
 .animal-price-container {
+  .fee-config {
+    margin-bottom: 16px;
+    padding: 12px 16px;
+    background: #fafafa;
+    border: 1px solid #f0f0f0;
+    border-radius: 6px;
+  }
+
   .search-form {
     margin-bottom: 16px;
   }

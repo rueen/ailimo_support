@@ -187,12 +187,15 @@
           <div>是否打耳标：{{ record.need_ear_tag ? '是' : '否' }}</div>
         </template>
         <template v-else-if="column.key === 'amount'">
-          <div class="amount-cell">{{ formatMoney(record.amount, '询价') }}</div>
-          <div v-if="isManualPrice(record)" class="amount-sub">
-            <a-tag color="orange" style="margin-right: 4px">已调价</a-tag>
-            <span class="line-through">{{ formatMoney(record.calculated_amount) }}</span>
+          <div class="amount-cell">{{ formatMoney(animalPayableAmount(record.amount, record.shipping_fee, record.packaging_fee), '询价') }}</div>
+          <div v-if="!isBlankValue(record.shipping_fee) || !isBlankValue(record.packaging_fee)" class="amount-sub">
+            运费 {{ formatMoney(record.shipping_fee) }} · 包装 {{ formatMoney(record.packaging_fee) }}
           </div>
-          <div v-else-if="record.amount !== null && record.amount !== undefined && Number(record.discount_rate) < 100" class="amount-sub">
+          <div v-if="isManualPrice(record) || isFeeAdjusted(record)" class="amount-sub">
+            <a-tag color="orange" style="margin-right: 4px">已调价</a-tag>
+            <span v-if="isManualPrice(record)" class="line-through">{{ formatMoney(record.calculated_amount) }}</span>
+          </div>
+          <div v-if="!isManualPrice(record) && record.amount !== null && record.amount !== undefined && Number(record.discount_rate) < 100" class="amount-sub">
             {{ formatDiscount(record.discount_rate) }}
           </div>
         </template>
@@ -275,6 +278,7 @@
       v-model:open="modalVisible"
       :title="modalTitle"
       :width="800"
+      :confirm-loading="submitting"
       @ok="handleSubmit"
       @cancel="handleModalCancel"
     >
@@ -491,7 +495,7 @@
           />
           <div class="price-hint">要改成其他金额，请填写调整金额和调价说明。修改品系、规格、性别、数量或用户后，调整金额和调价说明会清空。</div>
         </a-form-item>
-        <a-form-item v-if="!isBlankValue(formData.manual_amount)" label="调价说明" name="price_remark" required>
+        <a-form-item v-if="needsPriceRemark" label="调价说明" name="price_remark">
           <a-input
             v-model:value="formData.price_remark"
             :maxlength="200"
@@ -499,11 +503,59 @@
             allow-clear
           />
         </a-form-item>
-        <a-form-item label="保存后订单金额">
+        <a-form-item label="保存后订购金额">
           <span v-if="savedAmountPending" class="price-hint">计算中...</span>
           <template v-else>
             <b class="amount-strong">{{ formatMoney(savedFinalAmount) }}</b>
             <span class="price-hint" style="margin-left: 8px">{{ savedAmountSource }}</span>
+          </template>
+        </a-form-item>
+        <a-form-item label="运费" name="shipping_fee">
+          <a-input-number
+            v-model:value="formData.shipping_fee"
+            :min="0"
+            :max="99999999"
+            :precision="2"
+            addon-before="¥"
+            addon-after="/单"
+            :placeholder="feeInputPlaceholder('shipping_fee', '运费')"
+            style="width: 100%"
+            @change="onFeeChange('shipping_fee')"
+          />
+        </a-form-item>
+        <a-form-item label="包装费" name="packaging_fee">
+          <a-input-number
+            v-model:value="formData.packaging_fee"
+            :min="0"
+            :max="99999999"
+            :precision="2"
+            addon-before="¥"
+            addon-after="/单"
+            :placeholder="feeInputPlaceholder('packaging_fee', '包装费')"
+            style="width: 100%"
+            @change="onFeeChange('packaging_fee')"
+          />
+          <div v-if="shippingOpenedBlank && packagingOpenedBlank" class="price-hint">
+            该订单尚未记录运费和包装费。留空则继续不计入，填写后保存才会计入。
+          </div>
+          <div v-else-if="shippingOpenedBlank" class="price-hint">
+            运费尚未记录。留空则不计入，填写后保存才会计入。
+          </div>
+          <div v-else-if="packagingOpenedBlank" class="price-hint">
+            包装费尚未记录。留空则不计入，填写后保存才会计入。
+          </div>
+          <div v-else-if="formData.id" class="price-hint">
+            更换品系或规格时，未改过的费用会改成新组合的默认值。已改过的数字会保留。留空保存则这项费用不再计入。单独修改运费或包装费时需要填写调价说明。
+          </div>
+          <div v-else class="price-hint">
+            未填写时按品系和规格的默认费用保存，免收请填 0。更换品系或规格时，未改过的费用会改成新组合的默认值。改成其他金额时需要填写调价说明。
+          </div>
+        </a-form-item>
+        <a-form-item label="保存后应付合计">
+          <span v-if="savedAmountPending" class="price-hint">计算中...</span>
+          <template v-else>
+            <b class="amount-strong">{{ formatMoney(savedPayableAmount, '询价') }}</b>
+            <span class="price-hint" style="margin-left: 8px">{{ payableCaption }}</span>
           </template>
         </a-form-item>
       </a-form>
@@ -570,8 +622,13 @@
         <a-descriptions-item label="用户折扣">{{ formatDiscount(detailData.discount_rate) }}</a-descriptions-item>
         <a-descriptions-item label="计算金额">{{ formatMoney(detailData.calculated_amount) }}</a-descriptions-item>
         <a-descriptions-item label="调整金额">{{ formatMoney(detailData.manual_amount) }}</a-descriptions-item>
-        <a-descriptions-item label="订单金额">
+        <a-descriptions-item label="订购金额">
           <b class="amount-strong">{{ formatMoney(detailData.amount, '询价') }}</b>
+        </a-descriptions-item>
+        <a-descriptions-item label="运费">{{ formatMoney(detailData.shipping_fee) }}</a-descriptions-item>
+        <a-descriptions-item label="包装费">{{ formatMoney(detailData.packaging_fee) }}</a-descriptions-item>
+        <a-descriptions-item label="应付合计">
+          <b class="amount-strong">{{ formatMoney(animalPayableAmount(detailData.amount, detailData.shipping_fee, detailData.packaging_fee), '询价') }}</b>
         </a-descriptions-item>
         <a-descriptions-item v-if="detailData.price_remark" label="调价说明" :span="2">
           {{ detailData.price_remark }}
@@ -612,7 +669,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, computed, watch } from 'vue'
+import { ref, reactive, onMounted, computed, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import dayjs from 'dayjs'
@@ -639,7 +696,7 @@ import {
   quoteAnimalOrder,
   getAnimalOrderPriceLogs
 } from '@/api/animal'
-import { formatMoney, formatDiscount, formatAnimalPrice, isBlankValue } from '@/utils/price'
+import { formatMoney, formatDiscount, formatAnimalPrice, isBlankValue, animalPayableAmount } from '@/utils/price'
 import PriceLogTimeline from '@/components/PriceLogTimeline.vue'
 import { exportToExcel, ORDER_STATUS_MAP, GENDER_MAP } from '@/utils/export'
 import { getEnvironmentTypeOptions, getHandlerOptions } from '@/api/config'
@@ -729,7 +786,7 @@ const columns = [
   { title: '动物信息', key: 'animal_info', width: 100 },
   { title: '订购人信息', key: 'orderer_info', width: 100 },
   { title: '要求信息', key: 'requirement_info', width: 100 },
-  { title: '订单金额', key: 'amount', width: 140 },
+  { title: '应付合计', key: 'amount', width: 180 },
   { title: '状态', key: 'status', width: 100 },
   { title: '操作', key: 'action', fixed: 'right', width: 200 }
 ]
@@ -838,6 +895,8 @@ const formData = reactive({
   remark: '',
   manual_amount: null,
   price_remark: '',
+  shipping_fee: null,
+  packaging_fee: null,
   originalPrice: null
 })
 
@@ -884,8 +943,8 @@ const formRules = {
   price_remark: [
     {
       validator: (rule, value) => {
-        if (!isBlankValue(formData.manual_amount) && !String(value || '').trim()) {
-          return Promise.reject('填写调整金额时必须填写调价说明')
+        if (needsPriceRemark.value && !String(value || '').trim()) {
+          return Promise.reject('调整订购金额、运费或包装费时必须填写调价说明')
         }
         return Promise.resolve()
       },
@@ -938,8 +997,13 @@ const handleAdd = () => {
     remark: '',
     manual_amount: null,
     price_remark: '',
+    shipping_fee: null,
+    packaging_fee: null,
     originalPrice: null
   })
+  shippingOpenedBlank.value = false
+  packagingOpenedBlank.value = false
+  resetFeeTracking()
   varietyOptions.value = []
   quote.value = null
 }
@@ -973,6 +1037,8 @@ const handleEdit = (record) => {
     remark: record.remark,
     manual_amount: record.manual_amount ?? null,
     price_remark: record.price_remark || '',
+    shipping_fee: isBlankValue(record.shipping_fee) ? null : Number(record.shipping_fee),
+    packaging_fee: isBlankValue(record.packaging_fee) ? null : Number(record.packaging_fee),
     originalPrice: {
       variety_id: record.variety?.id,
       specification_id: record.specification?.id,
@@ -991,6 +1057,10 @@ const handleEdit = (record) => {
     userOptions.value = [record.user]
   }
   // 如果选择了品牌，加载对应的品系
+  shippingOpenedBlank.value = isBlankValue(record.shipping_fee)
+  packagingOpenedBlank.value = isBlankValue(record.packaging_fee)
+  resetFeeTracking()
+  captureOpenedFees(record)
   if (record.brand?.id) {
     loadVarietyOptions(record.brand.id)
   }
@@ -999,8 +1069,24 @@ const handleEdit = (record) => {
 /**
  * 提交
  */
+const submitting = ref(false)
+
 const handleSubmit = async () => {
+  if (submitting.value) return
+  submitting.value = true
   try {
+    await waitForQuote()
+    const original = formData.originalPrice || {}
+    const specChanged = !!formData.id && (
+      String(formData.variety_id ?? '') !== String(original.variety_id ?? '')
+      || String(formData.specification_id ?? '') !== String(original.specification_id ?? '')
+    )
+    const quoteReady = !!quote.value && !quoteFailed.value
+    if ((!formData.id || specChanged) && !quoteReady) {
+      message.error('报价未完成，请稍后再保存')
+      return
+    }
+    refreshFeeDirty()
     await formRef.value.validate()
     const data = {
       user_id: formData.user_id,
@@ -1020,6 +1106,8 @@ const handleSubmit = async () => {
       remark: formData.remark,
       manual_amount: formData.manual_amount,
       price_remark: formData.price_remark,
+      shipping_fee: formData.shipping_fee,
+      packaging_fee: formData.packaging_fee,
       province_id: formData.province_id,
       city_id: formData.city_id,
       district_id: formData.district_id
@@ -1041,6 +1129,8 @@ const handleSubmit = async () => {
     }
     console.error('提交失败：', error)
     message.error(error.message || '操作失败')
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -1289,33 +1379,54 @@ const canQuote = computed(() => (
 ))
 
 /**
- * 是否为手动调价订单
+ * 订购金额是否被管理员改过
  * @param {Object} record
  * @returns {boolean}
  */
 const isManualPrice = (record) => !isBlankValue(record.manual_amount)
+
+/**
+ * 运费或包装费是否被管理员改过
+ * @param {Object} record
+ * @returns {boolean}
+ */
+const isFeeAdjusted = (record) => Number(record.fee_adjusted) === 1
 
 const quote = ref(null)
 const quoteLoading = ref(false)
 const quoteFailed = ref(false)
 let quoteTimer = null
 let quoteSeq = 0
+let quoteWaiters = []
+
+/**
+ * 结束正在等待报价的保存操作
+ */
+const settleQuoteWaiters = () => {
+  const waiters = quoteWaiters
+  quoteWaiters = []
+  waiters.forEach((resolve) => resolve())
+}
 
 /**
  * 请求报价（防抖，并丢弃过期响应）
+ * @param {boolean} [immediate] - 为 true 时立刻请求，用于保存前对齐当前品系和规格
  */
-const refreshQuote = () => {
+const refreshQuote = (immediate = false) => {
   clearTimeout(quoteTimer)
   const seq = ++quoteSeq
   quote.value = null
   quoteFailed.value = false
+  // 切回原规格时先恢复历史费用，报价失败也不会留下另一规格的金额
+  if (isOpenedOrderSpec()) restoreOpenedFees()
   if (!modalVisible.value || !canQuote.value) {
     quote.value = null
     quoteLoading.value = false
+    settleQuoteWaiters()
     return
   }
   quoteLoading.value = true
-  quoteTimer = setTimeout(async () => {
+  const run = async () => {
     try {
       const res = await quoteAnimalOrder({
         variety_id: formData.variety_id,
@@ -1324,7 +1435,10 @@ const refreshQuote = () => {
         quantity: formData.quantity,
         user_id: formData.user_id
       })
-      if (seq === quoteSeq) quote.value = res.data
+      if (seq === quoteSeq) {
+        quote.value = res.data
+        applyQuotedFees(res.data)
+      }
     } catch (error) {
       if (seq === quoteSeq) {
         quote.value = null
@@ -1332,10 +1446,31 @@ const refreshQuote = () => {
       }
       console.error('获取报价失败：', error)
     } finally {
-      if (seq === quoteSeq) quoteLoading.value = false
+      if (seq === quoteSeq) {
+        quoteLoading.value = false
+        settleQuoteWaiters()
+      }
     }
-  }, 300)
+  }
+  if (immediate) {
+    run()
+    return
+  }
+  quoteTimer = setTimeout(run, 300)
 }
+
+/**
+ * 保存前等到当前品系、规格的报价返回，避免把上一个规格的费用存进去。
+ * @returns {Promise<void>}
+ */
+const waitForQuote = () => new Promise((resolve) => {
+  if (!modalVisible.value || !canQuote.value || (quote.value && !quoteLoading.value && !quoteFailed.value)) {
+    resolve()
+    return
+  }
+  quoteWaiters.push(resolve)
+  refreshQuote(true)
+})
 
 watch(
   () => [
@@ -1346,7 +1481,7 @@ watch(
     formData.quantity,
     formData.user_id
   ],
-  refreshQuote
+  () => refreshQuote()
 )
 
 /**
@@ -1364,7 +1499,9 @@ const willRecalculate = computed(() => {
 
 /**
  * 影响价格的字段变化后，清空原来的调整金额和调价说明，避免仍显示已失效的调整。
- * 改回原字段且没有另填调整金额时，恢复原来的调整。
+ * 改回原字段且没有另填调整金额时，恢复原来的订购金额。
+ * 运费、包装费是否还在调整，不挡住这笔金额。
+ * 费用调整还在、并且已经写了新说明时，保留新说明，不用原来的说明覆盖。
  * @param {boolean} recalculate
  * @param {boolean} [wasRecalculating]
  */
@@ -1374,9 +1511,11 @@ const syncAdjustmentFields = (recalculate, wasRecalculating) => {
   if (recalculate && !wasRecalculating) {
     formData.manual_amount = null
     formData.price_remark = ''
-  } else if (!recalculate && wasRecalculating) {
-    if (isBlankValue(formData.manual_amount) && !String(formData.price_remark || '').trim()) {
-      formData.manual_amount = original.manual_amount ?? null
+  } else if (!recalculate && wasRecalculating && isBlankValue(formData.manual_amount)) {
+    formData.manual_amount = original.manual_amount ?? null
+    const feeRemarkPending = feeNeedsRemark('shipping_fee') || feeNeedsRemark('packaging_fee')
+    const wroteRemark = !!String(formData.price_remark || '').trim()
+    if (!(feeRemarkPending && wroteRemark)) {
       formData.price_remark = original.price_remark || ''
     }
   }
@@ -1399,11 +1538,381 @@ const savedFinalAmount = computed(() => {
   return savedCalculatedAmount.value
 })
 
-/** 需要重新计算但报价尚未返回 */
-const savedAmountPending = computed(() => (
-  willRecalculate.value && isBlankValue(formData.manual_amount) && canQuote.value
-  && !quoteFailed.value && (quoteLoading.value || !quote.value)
+/** 订购金额还在算，或新建订单的默认运费还没取到 */
+const savedAmountPending = computed(() => {
+  const quotePending = canQuote.value && !quoteFailed.value && (quoteLoading.value || !quote.value)
+  const goodsPending = willRecalculate.value && isBlankValue(formData.manual_amount) && quotePending
+  const defaultFeePending = !formData.id && quotePending
+    && (isBlankValue(formData.shipping_fee) || isBlankValue(formData.packaging_fee))
+  return goodsPending || defaultFeePending
+})
+
+/**
+ * 运费、包装费输入框的占位说明，和这条订单的保存规则一致。
+ * 新建留空会按默认费用保存；编辑留空则不再计入。只按这一项自己有没有记录过来提示。
+ * @param {'shipping_fee'|'packaging_fee'} field
+ * @param {string} label - 运费或包装费
+ * @returns {string}
+ */
+const feeInputPlaceholder = (field, label) => {
+  if (field === 'shipping_fee' && shippingOpenedBlank.value) return '未记录，留空则不计入'
+  if (field === 'packaging_fee' && packagingOpenedBlank.value) return '未记录，留空则不计入'
+  if (formData.id) return '留空则不计入'
+  return `按品系和规格的默认${label}`
+}
+
+/**
+ * 预览里使用的运费或包装费。
+ * 新建订单留空时用当前报价的默认费用，和保存结果一致。编辑订单留空则不计入。
+ * @param {'shipping_fee'|'packaging_fee'} field
+ * @returns {number|null}
+ */
+const previewFee = (field) => {
+  if (!isBlankValue(formData[field])) return formData[field]
+  if (formData.id) return null
+  const quoted = quote.value?.[field]
+  return isBlankValue(quoted) ? null : Number(quoted)
+}
+
+const shippingOpenedBlank = ref(false)
+const packagingOpenedBlank = ref(false)
+
+/**
+ * 本次打开弹窗后，管理员是否手改过这项费用。程序带入默认值不算。
+ */
+const feeDirty = reactive({
+  shipping_fee: false,
+  packaging_fee: false
+})
+
+/** 大于 0 时忽略输入框的变更事件 */
+let suppressFeeChange = 0
+
+/**
+ * 打开编辑弹窗时的费用快照。换规格后再切回来时，用它恢复没手改过的费用。
+ */
+const emptyFeeSnapshot = () => ({
+  ready: false,
+  varietyId: null,
+  specificationId: null,
+  shippingFee: null,
+  packagingFee: null,
+  shippingAdjusted: false,
+  packagingAdjusted: false
+})
+
+let openedFeeSnapshot = emptyFeeSnapshot()
+
+/**
+ * 本次报价对应的品系和规格，以及这次目录报价。
+ * 费用仍等于这里的金额时，说明输入框还在跟着目录，而不是管理员的人工金额。
+ */
+let feeBaseline = emptyFeeSnapshot()
+
+/**
+ * 清空本次编辑的费用跟踪
+ */
+const resetFeeTracking = () => {
+  feeDirty.shipping_fee = false
+  feeDirty.packaging_fee = false
+  openedFeeSnapshot = emptyFeeSnapshot()
+  feeBaseline = emptyFeeSnapshot()
+}
+
+/**
+ * 编辑订单时，用订单自己的费用做基线，不等第一次报价。
+ * @param {Object} record
+ */
+const captureOpenedFees = (record) => {
+  const shipping = isBlankValue(record.shipping_fee) ? null : Number(record.shipping_fee)
+  const packaging = isBlankValue(record.packaging_fee) ? null : Number(record.packaging_fee)
+  openedFeeSnapshot = {
+    ready: true,
+    varietyId: record.variety?.id,
+    specificationId: record.specification?.id,
+    shippingFee: shipping,
+    packagingFee: packaging,
+    shippingAdjusted: Number(record.shipping_adjusted) === 1,
+    packagingAdjusted: Number(record.packaging_adjusted) === 1
+  }
+  feeBaseline = { ...openedFeeSnapshot }
+}
+
+/**
+ * 品系和规格是否是同一组合
+ * @param {*} leftVariety
+ * @param {*} leftSpec
+ * @param {*} rightVariety
+ * @param {*} rightSpec
+ * @returns {boolean}
+ */
+const isSameSpec = (leftVariety, leftSpec, rightVariety, rightSpec) => (
+  String(leftVariety ?? '') === String(rightVariety ?? '')
+  && String(leftSpec ?? '') === String(rightSpec ?? '')
+)
+
+/**
+ * 当前选择是否回到了打开订单时的品系和规格
+ * @returns {boolean}
+ */
+const isOpenedOrderSpec = () => (
+  !!formData.id && isSameSpec(
+    formData.variety_id,
+    formData.specification_id,
+    openedFeeSnapshot.varietyId,
+    openedFeeSnapshot.specificationId
+  )
+)
+
+/**
+ * 打开订单时这项费用的金额
+ * @param {'shipping_fee'|'packaging_fee'} field
+ * @returns {number|null}
+ */
+const openedFeeAmount = (field) => (
+  field === 'shipping_fee' ? openedFeeSnapshot.shippingFee : openedFeeSnapshot.packagingFee
+)
+
+/**
+ * 两个费用是否相同，空和空相同
+ * @param {*} left
+ * @param {*} right
+ * @returns {boolean}
+ */
+const sameFeeValue = (left, right) => {
+  if (isBlankValue(left) && isBlankValue(right)) return true
+  return sameMoney(left, right)
+}
+
+/**
+ * 当前品系和规格下，这项费用如果没被手改，应该显示的金额。
+ * 已调过或从未记录的费用保持打开订单时的值；其余费用在原规格上用快照，换规格后用新默认。
+ * @param {'shipping_fee'|'packaging_fee'} field
+ * @returns {number|null}
+ */
+const systemFee = (field) => {
+  if (!formData.id) return quotedDefault(field)
+  const adjustedKey = field === 'shipping_fee' ? 'shippingAdjusted' : 'packagingAdjusted'
+  const snapshotFee = openedFeeAmount(field)
+  if (openedFeeSnapshot[adjustedKey] || isBlankValue(snapshotFee)) return snapshotFee
+  if (isOpenedOrderSpec()) return snapshotFee
+  const fallback = quotedDefault(field)
+  return fallback === null ? snapshotFee : fallback
+}
+
+/**
+ * 这项费用是否还是系统会自动带入的金额。
+ * 新建订单把预填清空，保存时仍按默认费用，也不算手改。
+ * @param {'shipping_fee'|'packaging_fee'} field
+ * @returns {boolean}
+ */
+const feeTracksCatalog = (field) => {
+  const current = formData[field]
+  if (!formData.id && isBlankValue(current)) return true
+  return sameFeeValue(current, systemFee(field))
+}
+
+/**
+ * 按当前金额重新判断运费、包装费有没有被手改
+ */
+const refreshFeeDirty = () => {
+  feeDirty.shipping_fee = !feeTracksCatalog('shipping_fee')
+  feeDirty.packaging_fee = !feeTracksCatalog('packaging_fee')
+}
+
+/**
+ * 记录管理员手改了运费或包装费。
+ * 报价还没回来时只标记正在改的这一项，避免另一项被误判成手改。
+ * @param {'shipping_fee'|'packaging_fee'} field
+ */
+const onFeeChange = (field) => {
+  if (suppressFeeChange > 0) return
+  if (!quote.value) {
+    feeDirty[field] = true
+    return
+  }
+  feeDirty[field] = !feeTracksCatalog(field)
+}
+
+/**
+ * 两个金额是否相等。有一项为空则不相等。
+ * @param {*} left
+ * @param {*} right
+ * @returns {boolean}
+ */
+const sameMoney = (left, right) => !isBlankValue(left) && !isBlankValue(right) && Number(left) === Number(right)
+
+/**
+ * 当前报价给出的这项默认费用
+ * @param {'shipping_fee'|'packaging_fee'} field
+ * @returns {number|null}
+ */
+const quotedDefault = (field) => {
+  const quoted = quote.value?.[field]
+  return isBlankValue(quoted) ? null : Number(quoted)
+}
+
+/**
+ * 这次手改是否需要调价说明。
+ * 金额等于当前规格的默认费用，或仍停在打开订单时的快照上，都不需要。
+ * @param {'shipping_fee'|'packaging_fee'} field
+ * @returns {boolean}
+ */
+const feeNeedsRemark = (field) => {
+  if (!feeDirty[field]) return false
+  const current = formData[field]
+  const fallback = quotedDefault(field)
+  if (fallback !== null && sameMoney(current, fallback)) return false
+  if (!formData.id && isBlankValue(current)) return false
+  if (isOpenedOrderSpec() && sameFeeValue(current, openedFeeAmount(field))) return false
+  return true
+}
+
+/** 调整订购金额，或手改运费、包装费时，必须填写调价说明 */
+const needsPriceRemark = computed(() => (
+  !isBlankValue(formData.manual_amount) || feeNeedsRemark('shipping_fee') || feeNeedsRemark('packaging_fee')
 ))
+
+/**
+ * 切回打开订单时的品系和规格，立刻恢复没手改、也没调过价的费用。
+ * 不依赖这次报价是否成功。
+ */
+const restoreOpenedFees = () => {
+  if (!openedFeeSnapshot.ready || !isOpenedOrderSpec()) return
+  suppressFeeChange += 1
+  try {
+    const restoreFee = (field, adjustedKey) => {
+      if (feeDirty[field] || openedFeeSnapshot[adjustedKey]) return
+      const snapshotFee = openedFeeAmount(field)
+      formData[field] = isBlankValue(snapshotFee) ? null : Number(snapshotFee)
+    }
+    restoreFee('shipping_fee', 'shippingAdjusted')
+    restoreFee('packaging_fee', 'packagingAdjusted')
+    feeBaseline = { ...openedFeeSnapshot, ready: true }
+  } finally {
+    nextTick(() => {
+      suppressFeeChange = Math.max(0, suppressFeeChange - 1)
+      if (suppressFeeChange === 0) refreshFeeDirty()
+    })
+  }
+}
+
+/**
+ * 已经换到其他品系或规格后，同一规格再次报价时同步仍跟着目录的费用。
+ * 手改过、原本调过价，或订单上从未记录的空白费用保持不动。
+ * @param {Object} next
+ */
+const syncRetainedSpecFees = (next) => {
+  const followFee = (field, adjustedKey, baselineFee) => {
+    if (openedFeeSnapshot[adjustedKey] || feeDirty[field]) return
+    const snapshotFee = openedFeeAmount(field)
+    if (isBlankValue(formData[field]) && isBlankValue(snapshotFee)) return
+    if (isBlankValue(formData[field]) || sameMoney(formData[field], baselineFee)) {
+      formData[field] = Number(next[field])
+    }
+  }
+  followFee('shipping_fee', 'shippingAdjusted', feeBaseline.shippingFee)
+  followFee('packaging_fee', 'packagingAdjusted', feeBaseline.packagingFee)
+  feeBaseline = {
+    ...feeBaseline,
+    varietyId: formData.variety_id,
+    specificationId: formData.specification_id,
+    shippingFee: Number(next.shipping_fee),
+    packagingFee: Number(next.packaging_fee)
+  }
+}
+
+/**
+ * 报价返回后带入运费和包装费。
+ * 新建订单的空值用默认费用填上。已有订单没记录过费用时保持空白。
+ * 换到别的品系或规格时，没调过、这次也没手改的费用改成新默认值。
+ * 换过去之后同一规格再次报价，这些费用继续跟着新的默认值。
+ * 再切回打开订单时的品系和规格，这些费用恢复成当时的快照。
+ * @param {Object|null} next
+ */
+const applyQuotedFees = (next) => {
+  if (!next || isBlankValue(next.shipping_fee) || isBlankValue(next.packaging_fee)) return
+  suppressFeeChange += 1
+  try {
+    if (!formData.id) {
+      const fillFee = (field, baselineFee) => {
+        if (feeDirty[field]) return
+        if (isBlankValue(formData[field]) || sameMoney(formData[field], baselineFee)) {
+          formData[field] = Number(next[field])
+        }
+      }
+      fillFee('shipping_fee', feeBaseline.shippingFee)
+      fillFee('packaging_fee', feeBaseline.packagingFee)
+      feeBaseline = {
+        ready: true,
+        varietyId: formData.variety_id,
+        specificationId: formData.specification_id,
+        shippingFee: Number(next.shipping_fee),
+        packagingFee: Number(next.packaging_fee),
+        shippingAdjusted: false,
+        packagingAdjusted: false
+      }
+      return
+    }
+    const specChanged = feeBaseline.ready && !isSameSpec(
+      formData.variety_id,
+      formData.specification_id,
+      feeBaseline.varietyId,
+      feeBaseline.specificationId
+    )
+    if (!specChanged) {
+      if (!isOpenedOrderSpec()) syncRetainedSpecFees(next)
+      return
+    }
+    if (isOpenedOrderSpec()) {
+      restoreOpenedFees()
+      return
+    }
+    const replaceFee = (field, adjustedKey) => {
+      if (openedFeeSnapshot[adjustedKey] || feeDirty[field]) return
+      const snapshotFee = openedFeeAmount(field)
+      if (isBlankValue(formData[field]) && isBlankValue(snapshotFee)) return
+      formData[field] = Number(next[field])
+    }
+    replaceFee('shipping_fee', 'shippingAdjusted')
+    replaceFee('packaging_fee', 'packagingAdjusted')
+    feeBaseline = {
+      ...feeBaseline,
+      varietyId: formData.variety_id,
+      specificationId: formData.specification_id,
+      shippingFee: Number(next.shipping_fee),
+      packagingFee: Number(next.packaging_fee)
+    }
+  } finally {
+    nextTick(() => {
+      suppressFeeChange = Math.max(0, suppressFeeChange - 1)
+      if (suppressFeeChange === 0) refreshFeeDirty()
+    })
+  }
+}
+
+/**
+ * 保存后的应付合计。订购金额未定价时为 null。
+ */
+const savedPayableAmount = computed(() => animalPayableAmount(
+  savedFinalAmount.value,
+  previewFee('shipping_fee'),
+  previewFee('packaging_fee')
+))
+
+/** 应付合计旁边的说明 */
+const payableCaption = computed(() => {
+  const shippingBlank = isBlankValue(formData.shipping_fee)
+  const packagingBlank = isBlankValue(formData.packaging_fee)
+  if (!shippingBlank && !packagingBlank) return '订购金额 + 运费 + 包装费'
+  if (formData.id) {
+    return shippingBlank && packagingBlank ? '未计入运费和包装费' : '未填写的费用不计入'
+  }
+  if (!quote.value || isBlankValue(quote.value.shipping_fee) || isBlankValue(quote.value.packaging_fee)) {
+    return '未填写的费用保存时按默认计入'
+  }
+  return '未填写的费用按品系和规格的默认值计入'
+})
 
 /** 保存后订单金额的来源说明 */
 const savedAmountSource = computed(() => {
@@ -1508,7 +2017,17 @@ const handleExport = async () => {
       { header: '折扣(%)', key: 'discount_rate', width: 10 },
       { header: '计算金额', key: 'calculated_amount', width: 12 },
       { header: '调整金额', key: 'manual_amount', width: 12 },
-      { header: '订单金额', render: (r) => (isBlankValue(r.amount) ? '询价' : r.amount), width: 12 },
+      { header: '订购金额', render: (r) => (isBlankValue(r.amount) ? '询价' : r.amount), width: 12 },
+      { header: '运费', key: 'shipping_fee', width: 12 },
+      { header: '包装费', key: 'packaging_fee', width: 12 },
+      {
+        header: '应付合计',
+        render: (r) => {
+          const payable = animalPayableAmount(r.amount, r.shipping_fee, r.packaging_fee)
+          return isBlankValue(payable) ? '询价' : payable
+        },
+        width: 12
+      },
       { header: '调价说明', key: 'price_remark', width: 20 },
       { header: '是否打耳标', render: (r) => (r.need_ear_tag ? '是' : '否'), width: 12 },
       { header: '导师姓名', key: 'supervisor_name', width: 12 },

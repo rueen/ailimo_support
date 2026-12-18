@@ -11,16 +11,23 @@
           <div class="log-header">
             <a-tag :color="ACTION_COLOR[log.action] || 'default'">{{ log.action_text }}</a-tag>
             <span class="log-amount">
+              <span v-if="logHeadline(log).animal" class="log-amount-label">应付合计</span>
               <template v-if="log.action !== 'create'">
-                {{ formatMoney(log.before_amount) }} →
+                {{ formatMoney(logHeadline(log).before) }} →
               </template>
-              <b>{{ formatMoney(log.after_amount) }}</b>
+              <b>{{ formatMoney(logHeadline(log).after) }}</b>
             </span>
           </div>
           <div class="log-meta">
             {{ log.created_at }} · {{ log.operator_type_text }}：{{ log.operator_name || `#${log.operator_id || '-'}` }}
           </div>
           <div class="log-desc">{{ log.description }}</div>
+          <div
+            v-if="showPayableLine(log)"
+            class="log-desc"
+          >
+            应付合计 {{ formatMoney(logHeadline(log).before) }} → {{ formatMoney(logHeadline(log).after) }}
+          </div>
           <div v-if="log.reason" class="log-reason">调价说明：{{ log.reason }}</div>
         </a-timeline-item>
       </a-timeline>
@@ -54,6 +61,57 @@ const ACTION_COLOR = {
   recalculate: 'purple',
   update_reason: 'cyan'
 }
+
+/**
+ * 快照金额是否为空
+ * @param {*} value
+ * @returns {boolean}
+ */
+const isBlankAmount = (value) => value === null || value === undefined || value === ''
+
+/**
+ * 动物订单快照的应付合计。没有运费字段时返回 null，设备预约和实验代操作继续用订单金额。
+ * @param {Object|null|undefined} snapshot
+ * @param {number|string|null} fallbackAmount
+ * @returns {number|null}
+ */
+const snapshotPayable = (snapshot, fallbackAmount) => {
+  if (!snapshot || !Object.prototype.hasOwnProperty.call(snapshot, 'shipping_fee')) return null
+  const goods = isBlankAmount(snapshot.amount) ? fallbackAmount : snapshot.amount
+  if (isBlankAmount(goods)) return null
+  const shipping = isBlankAmount(snapshot.shipping_fee) ? 0 : Number(snapshot.shipping_fee)
+  const packaging = isBlankAmount(snapshot.packaging_fee) ? 0 : Number(snapshot.packaging_fee)
+  return Math.round((Number(goods) + shipping + packaging) * 100) / 100
+}
+
+/**
+ * 时间线右侧金额。动物订单显示应付合计，其他订单显示订单金额。
+ * @param {Object} log
+ * @returns {{animal: boolean, before: number|string|null, after: number|string|null}}
+ */
+const logHeadline = (log) => {
+  const before = snapshotPayable(log.before_snapshot, log.before_amount)
+  const after = snapshotPayable(log.after_snapshot, log.after_amount)
+  if (before === null && after === null) {
+    return { animal: false, before: log.before_amount, after: log.after_amount }
+  }
+  return {
+    animal: true,
+    before: before === null ? log.before_amount : before,
+    after: after === null ? log.after_amount : after
+  }
+}
+
+/**
+ * 旧日志正文里没有应付合计时，补一行，避免订购金额没变时看起来像没调价。
+ * @param {Object} log
+ * @returns {boolean}
+ */
+const showPayableLine = (log) => (
+  logHeadline(log).animal
+  && log.action !== 'create'
+  && !String(log.description || '').includes('应付合计')
+)
 </script>
 
 <style lang="less" scoped>
@@ -69,6 +127,11 @@ const ACTION_COLOR = {
 
   .log-amount {
     color: #cf1322;
+  }
+
+  .log-amount-label {
+    margin-right: 6px;
+    font-size: 12px;
   }
 
   .log-meta {

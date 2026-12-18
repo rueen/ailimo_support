@@ -378,6 +378,28 @@ export function getAnimalRequirementDetail(id) {
 }
 
 /**
+ * 获取动物订购全局默认运费和包装费
+ */
+export function getAnimalFeeConfig() {
+  return request({
+    url: '/support/animal-fee-config',
+    method: 'GET'
+  })
+}
+
+/**
+ * 更新动物订购全局默认运费和包装费
+ * @param {Object} data - shipping_fee, packaging_fee
+ */
+export function updateAnimalFeeConfig(data) {
+  return request({
+    url: '/support/animal-fee-config',
+    method: 'PUT',
+    data
+  })
+}
+
+/**
  * 获取订购价格列表
  * @param {Object} params - 查询参数
  */

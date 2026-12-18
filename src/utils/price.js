@@ -51,6 +51,22 @@ export function formatAnimalPrice(price) {
 }
 
 /**
+ * 动物订购应付合计。订购金额未定价时返回 null。未记录的运费、包装费按 0。
+ * @param {number|string|null} amount - 订购金额
+ * @param {number|string|null} shippingFee - 运费
+ * @param {number|string|null} packagingFee - 包装费
+ * @returns {number|null}
+ */
+export function animalPayableAmount(amount, shippingFee, packagingFee) {
+  if (isBlankValue(amount)) return null
+  const cents = [amount, shippingFee, packagingFee].reduce((sum, value) => {
+    if (isBlankValue(value)) return sum
+    return sum + Math.round(Number(value) * 100)
+  }, 0)
+  return cents / 100
+}
+
+/**
  * 格式化实验代操作单价
  * @param {number|string|null} price
  * @param {string} [unit]
